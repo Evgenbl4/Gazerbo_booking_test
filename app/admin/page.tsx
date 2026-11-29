@@ -32,6 +32,25 @@ type GazeboBlock = {
   reason: string | null;
 };
 
+type LogEntry = {
+  id: number;
+  actor_type: string;
+  telegram_user_id: number | null;
+  unit_id: number | null;
+  action: string;
+  booking_id: number | null;
+  block_id: number | null;
+  gazebo_number: number | null;
+  booking_date: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  reason: string | null;
+  details: Record<string, unknown> | null;
+  created_at: string;
+  unit_type: string | null;
+  unit_number: number | null;
+};
+
 declare global {
   interface Window {
     Telegram?: {
@@ -52,7 +71,17 @@ export default function AdminPage() {
 
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [blocks, setBlocks] = useState<GazeboBlock[]>([]);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [initData, setInitData] = useState("");
+
+  const [activeTab, setActiveTab] = useState<"management" | "logs">(
+    "management"
+  );
+
+  const [logSearch, setLogSearch] = useState("");
+  const [logActionFilter, setLogActionFilter] = useState("all");
+  const [logActorFilter, setLogActorFilter] = useState("all");
+  const [logsLoading, setLogsLoading] = useState(false);
 
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [removingBlockId, setRemovingBlockId] = useState<number | null>(null);
@@ -100,6 +129,44 @@ export default function AdminPage() {
     setBookings(result.bookings || []);
   };
 
+  const loadLogs = async (telegramInitData: string) => {
+    setLogsLoading(true);
+
+    try {
+      const response = await fetch("/api/admin/logs", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ initData: telegramInitData }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Не удалось загрузить журнал действий.");
+      }
+
+      setLogs(result.logs || []);
+    } finally {
+      setLogsLoading(false);
+    }
+  };
+
+  const refreshLogs = async () => {
+    try {
+      setError("");
+      await loadLogs(initData);
+    } catch (err) {
+      console.error(err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Не удалось обновить журнал действий."
+      );
+    }
+  };
+
   useEffect(() => {
     const loadData = async () => {
       try {
@@ -137,6 +204,7 @@ export default function AdminPage() {
         setBookings(result.bookings || []);
 
         await loadBlocks(telegramInitData);
+        await loadLogs(telegramInitData);
       } catch (err) {
         console.error(err);
         setError(
@@ -193,6 +261,8 @@ export default function AdminPage() {
         )
       );
 
+      await loadLogs(initData);
+
       setSuccess("Бронирование успешно отменено.");
     } catch (err) {
       console.error(err);
@@ -247,6 +317,7 @@ export default function AdminPage() {
       }
 
       await loadBlocks(initData);
+      await loadLogs(initData);
 
       setSuccess(
         `Беседка №${gazeboNumber} закрыта ${formatDate(
@@ -302,7 +373,11 @@ export default function AdminPage() {
         previous.filter((block) => block.id !== blockId)
       );
 
-      setSuccess("Закрытие успешно снято. Время снова доступно для бронирования.");
+      await loadLogs(initData);
+
+      setSuccess(
+        "Закрытие успешно снято. Время снова доступно для бронирования."
+      );
     } catch (err) {
       console.error(err);
       setError(
@@ -325,11 +400,78 @@ export default function AdminPage() {
       : `Ап. ${unit.unit_number}`;
   };
 
+  const getLogUnitLabel = (log: LogEntry) => {
+    if (log.unit_type === "flat" && log.unit_number !== null) {
+      return `Кв. ${log.unit_number}`;
+    }
+
+    if (log.unit_type === "apartment" && log.unit_number !== null) {
+      return `Ап. ${log.unit_number}`;
+    }
+
+    return "—";
+  };
+
+  const getActionLabel = (action: string) => {
+    switch (action) {
+      case "booking_created":
+        return "Создание бронирования";
+      case "booking_cancelled":
+        return "Отмена бронирования";
+      case "block_created":
+        return "Закрытие беседки";
+      case "block_removed":
+        return "Снятие закрытия";
+      default:
+        return action;
+    }
+  };
+
+  const getActorLabel = (actorType: string) => {
+    return actorType === "admin" ? "Администратор" : "Жилец";
+  };
+
   const formatDate = (date: string) => {
     return new Date(`${date}T12:00:00`).toLocaleDateString("ru-RU");
   };
 
   const formatTime = (time: string) => time.slice(0, 5);
+
+  const formatLogDateTime = (date: string) => {
+    return new Date(date).toLocaleString("ru-RU", {
+      timeZone: "Europe/Moscow",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  };
+
+  const filteredLogs = logs.filter((log) => {
+    const matchesAction =
+      logActionFilter === "all" || log.action === logActionFilter;
+
+    const matchesActor =
+      logActorFilter === "all" || log.actor_type === logActorFilter;
+
+    const searchText = [
+      getActionLabel(log.action),
+      getActorLabel(log.actor_type),
+      getLogUnitLabel(log),
+      log.gazebo_number ? `Беседка №${log.gazebo_number}` : "",
+      log.booking_id ? `Бронь ${log.booking_id}` : "",
+      log.block_id ? `Закрытие ${log.block_id}` : "",
+      log.reason || "",
+      log.booking_date || "",
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    const matchesSearch = searchText.includes(logSearch.toLowerCase().trim());
+
+    return matchesAction && matchesActor && matchesSearch;
+  });
 
   if (loading) {
     return (
@@ -371,7 +513,7 @@ export default function AdminPage() {
             </h1>
 
             <p className="mt-1 text-sm text-slate-700">
-              Всего записей: {bookings.length}
+              Всего бронирований: {bookings.length}
             </p>
           </div>
 
@@ -395,231 +537,442 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Форма закрытия беседки */}
-        <section className="mb-7 rounded-2xl bg-white p-5 shadow-sm">
-          <h2 className="mb-4 text-xl font-bold text-slate-900">
-            Закрыть беседку
-          </h2>
+        {/* Переключение разделов */}
+        <div className="mb-6 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("management")}
+            className={`rounded-xl px-3 py-3 text-sm font-bold ${
+              activeTab === "management"
+                ? "bg-blue-800 text-white"
+                : "bg-white text-slate-800 shadow"
+            }`}
+          >
+            Управление
+          </button>
 
-          <form onSubmit={createBlock} className="space-y-4">
-            <div>
-              <label className="mb-1 block text-sm font-semibold text-slate-800">
-                Номер беседки
-              </label>
+          <button
+            type="button"
+            onClick={() => setActiveTab("logs")}
+            className={`rounded-xl px-3 py-3 text-sm font-bold ${
+              activeTab === "logs"
+                ? "bg-blue-800 text-white"
+                : "bg-white text-slate-800 shadow"
+            }`}
+          >
+            Журнал действий ({logs.length})
+          </button>
+        </div>
 
-              <select
-                value={gazeboNumber}
-                onChange={(e) => setGazeboNumber(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-900"
-              >
-                <option value="1">Беседка №1</option>
-                <option value="2">Беседка №2</option>
-              </select>
-            </div>
+        {activeTab === "management" && (
+          <>
+            {/* Форма закрытия беседки */}
+            <section className="mb-7 rounded-2xl bg-white p-5 shadow-sm">
+              <h2 className="mb-4 text-xl font-bold text-slate-900">
+                Закрыть беседку
+              </h2>
 
-            <div>
-              <label className="mb-1 block text-sm font-semibold text-slate-800">
-                Дата закрытия
-              </label>
+              <form onSubmit={createBlock} className="space-y-4">
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-slate-800">
+                    Номер беседки
+                  </label>
 
-              <input
-                type="date"
-                value={bookingDate}
-                onChange={(e) => setBookingDate(e.target.value)}
-                required
-                className="w-full rounded-xl border border-slate-300 p-3 text-slate-900"
-              />
-            </div>
+                  <select
+                    value={gazeboNumber}
+                    onChange={(e) => setGazeboNumber(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-900"
+                  >
+                    <option value="1">Беседка №1</option>
+                    <option value="2">Беседка №2</option>
+                  </select>
+                </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:gap-3">
-              <div>
-                <label className="mb-1 block text-sm font-semibold text-slate-800">
-                  Время начала
-                </label>
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-slate-800">
+                    Дата закрытия
+                  </label>
 
-                <input
-                  type="time"
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  required
-                  className="w-full rounded-xl border border-slate-300 p-3 text-slate-900"
-                />
-              </div>
+                  <input
+                    type="date"
+                    value={bookingDate}
+                    onChange={(e) => setBookingDate(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-slate-300 p-3 text-slate-900"
+                  />
+                </div>
 
-              <div>
-                <label className="mb-1 block text-sm font-semibold text-slate-800">
-                  Время окончания
-                </label>
+                <div className="grid grid-cols-1 gap-4 sm:gap-3">
+                  <div>
+                    <label className="mb-1 block text-sm font-semibold text-slate-800">
+                      Время начала
+                    </label>
 
-                <input
-                  type="time"
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  required
-                  className="w-full rounded-xl border border-slate-300 p-3 text-slate-900"
-                />
-              </div>
-            </div>
+                    <input
+                      type="time"
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      required
+                      className="w-full rounded-xl border border-slate-300 p-3 text-slate-900"
+                    />
+                  </div>
 
-            <div>
-              <label className="mb-1 block text-sm font-semibold text-slate-800">
-                Причина закрытия
-              </label>
+                  <div>
+                    <label className="mb-1 block text-sm font-semibold text-slate-800">
+                      Время окончания
+                    </label>
 
-              <input
-                type="text"
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="Например: ремонт, обслуживание"
-                maxLength={200}
-                className="w-full rounded-xl border border-slate-300 p-3 text-slate-900 placeholder:text-slate-500"
-              />
-            </div>
+                    <input
+                      type="time"
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      required
+                      className="w-full rounded-xl border border-slate-300 p-3 text-slate-900"
+                    />
+                  </div>
+                </div>
 
-            <button
-              type="submit"
-              disabled={blocking}
-              className="w-full rounded-xl bg-amber-700 py-3 font-bold text-white active:bg-amber-800 disabled:opacity-50"
-            >
-              {blocking ? "Закрываем беседку..." : "Закрыть беседку"}
-            </button>
-          </form>
-        </section>
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-slate-800">
+                    Причина закрытия
+                  </label>
 
-        {/* Список закрытий */}
-        <section className="mb-8">
-          <h2 className="mb-4 text-xl font-bold text-slate-900">
-            Закрытия беседок
-          </h2>
+                  <input
+                    type="text"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="Например: ремонт, обслуживание"
+                    maxLength={200}
+                    className="w-full rounded-xl border border-slate-300 p-3 text-slate-900 placeholder:text-slate-500"
+                  />
+                </div>
 
-          {blocks.length === 0 ? (
-            <div className="rounded-2xl bg-white p-6 text-center text-slate-700 shadow">
-              Сейчас нет действующих закрытий.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {blocks.map((block) => (
-                <div
-                  key={block.id}
-                  className="rounded-2xl border border-slate-300 bg-slate-200 p-4"
+                <button
+                  type="submit"
+                  disabled={blocking}
+                  className="w-full rounded-xl bg-amber-700 py-3 font-bold text-white active:bg-amber-800 disabled:opacity-50"
                 >
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <span className="font-bold text-slate-900">
-                      Беседка №{block.gazebo_number}
-                    </span>
+                  {blocking ? "Закрываем беседку..." : "Закрыть беседку"}
+                </button>
+              </form>
+            </section>
 
-                    <span className="rounded-full bg-slate-700 px-3 py-1 text-xs font-bold text-white">
-                      Закрыта
-                    </span>
-                  </div>
+            {/* Список закрытий */}
+            <section className="mb-8">
+              <h2 className="mb-4 text-xl font-bold text-slate-900">
+                Закрытия беседок
+              </h2>
 
-                  <div className="space-y-1 text-sm text-slate-800">
-                    <p>
-                      <strong>Дата:</strong>{" "}
-                      {formatDate(block.booking_date)}
-                    </p>
-
-                    <p>
-                      <strong>Время:</strong>{" "}
-                      {formatTime(block.start_time)}–
-                      {formatTime(block.end_time)}
-                    </p>
-
-                    <p>
-                      <strong>Причина:</strong>{" "}
-                      {block.reason || "Не указана"}
-                    </p>
-
-                    <p>
-                      <strong>Номер закрытия:</strong> {block.id}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => removeBlock(block.id)}
-                    disabled={removingBlockId !== null}
-                    className="mt-4 w-full rounded-xl bg-red-700 py-3 font-bold text-white active:bg-red-800 disabled:opacity-50"
-                  >
-                    {removingBlockId === block.id
-                      ? "Снимаем закрытие..."
-                      : "Снять закрытие"}
-                  </button>
+              {blocks.length === 0 ? (
+                <div className="rounded-2xl bg-white p-6 text-center text-slate-700 shadow">
+                  Сейчас нет действующих закрытий.
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
+              ) : (
+                <div className="space-y-3">
+                  {blocks.map((block) => (
+                    <div
+                      key={block.id}
+                      className="rounded-2xl border border-slate-300 bg-slate-200 p-4"
+                    >
+                      <div className="mb-3 flex items-center justify-between gap-3">
+                        <span className="font-bold text-slate-900">
+                          Беседка №{block.gazebo_number}
+                        </span>
 
-        {/* Список бронирований */}
-        <h2 className="mb-4 text-xl font-bold text-slate-900">
-          Бронирования
-        </h2>
+                        <span className="rounded-full bg-slate-700 px-3 py-1 text-xs font-bold text-white">
+                          Закрыта
+                        </span>
+                      </div>
 
-        {bookings.length === 0 ? (
-          <div className="rounded-2xl bg-white p-6 text-center text-slate-700 shadow">
-            Бронирований пока нет.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {bookings.map((booking) => (
-              <div
-                key={booking.id}
-                className="rounded-2xl bg-white p-4 shadow-sm"
-              >
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <span className="font-bold text-slate-900">
-                    Беседка №{booking.gazebo_number}
-                  </span>
+                      <div className="space-y-1 text-sm text-slate-800">
+                        <p>
+                          <strong>Дата:</strong>{" "}
+                          {formatDate(block.booking_date)}
+                        </p>
 
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-bold ${
-                      booking.status === "active"
-                        ? "bg-green-100 text-green-800"
-                        : "bg-slate-200 text-slate-800"
-                    }`}
-                  >
-                    {booking.status === "active" ? "Активна" : "Отменена"}
-                  </span>
+                        <p>
+                          <strong>Время:</strong>{" "}
+                          {formatTime(block.start_time)}–
+                          {formatTime(block.end_time)}
+                        </p>
+
+                        <p>
+                          <strong>Причина:</strong>{" "}
+                          {block.reason || "Не указана"}
+                        </p>
+
+                        <p>
+                          <strong>Номер закрытия:</strong> {block.id}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => removeBlock(block.id)}
+                        disabled={removingBlockId !== null}
+                        className="mt-4 w-full rounded-xl bg-red-700 py-3 font-bold text-white active:bg-red-800 disabled:opacity-50"
+                      >
+                        {removingBlockId === block.id
+                          ? "Снимаем закрытие..."
+                          : "Снять закрытие"}
+                      </button>
+                    </div>
+                  ))}
                 </div>
+              )}
+            </section>
 
-                <div className="space-y-1 text-sm text-slate-800">
-                  <p>
-                    <strong>Помещение:</strong>{" "}
-                    {getUnitLabel(booking.units)}
-                  </p>
+            {/* Список бронирований */}
+            <h2 className="mb-4 text-xl font-bold text-slate-900">
+              Бронирования
+            </h2>
 
-                  <p>
-                    <strong>Дата:</strong>{" "}
-                    {formatDate(booking.booking_date)}
-                  </p>
-
-                  <p>
-                    <strong>Время:</strong>{" "}
-                    {formatTime(booking.start_time)}–
-                    {formatTime(booking.end_time)}
-                  </p>
-
-                  <p>
-                    <strong>Номер брони:</strong> {booking.id}
-                  </p>
-                </div>
-
-                {booking.status === "active" && (
-                  <button
-                    type="button"
-                    onClick={() => cancelBooking(booking.id)}
-                    disabled={cancellingId !== null}
-                    className="mt-4 w-full rounded-xl bg-red-700 py-3 font-bold text-white active:bg-red-800 disabled:opacity-50"
-                  >
-                    {cancellingId === booking.id
-                      ? "Отменяем..."
-                      : "Отменить бронь"}
-                  </button>
-                )}
+            {bookings.length === 0 ? (
+              <div className="rounded-2xl bg-white p-6 text-center text-slate-700 shadow">
+                Бронирований пока нет.
               </div>
-            ))}
-          </div>
+            ) : (
+              <div className="space-y-3">
+                {bookings.map((booking) => (
+                  <div
+                    key={booking.id}
+                    className="rounded-2xl bg-white p-4 shadow-sm"
+                  >
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <span className="font-bold text-slate-900">
+                        Беседка №{booking.gazebo_number}
+                      </span>
+
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          booking.status === "active"
+                            ? "bg-green-100 text-green-800"
+                            : "bg-slate-200 text-slate-800"
+                        }`}
+                      >
+                        {booking.status === "active" ? "Активна" : "Отменена"}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1 text-sm text-slate-800">
+                      <p>
+                        <strong>Помещение:</strong>{" "}
+                        {getUnitLabel(booking.units)}
+                      </p>
+
+                      <p>
+                        <strong>Дата:</strong>{" "}
+                        {formatDate(booking.booking_date)}
+                      </p>
+
+                      <p>
+                        <strong>Время:</strong>{" "}
+                        {formatTime(booking.start_time)}–
+                        {formatTime(booking.end_time)}
+                      </p>
+
+                      <p>
+                        <strong>Номер брони:</strong> {booking.id}
+                      </p>
+                    </div>
+
+                    {booking.status === "active" && (
+                      <button
+                        type="button"
+                        onClick={() => cancelBooking(booking.id)}
+                        disabled={cancellingId !== null}
+                        className="mt-4 w-full rounded-xl bg-red-700 py-3 font-bold text-white active:bg-red-800 disabled:opacity-50"
+                      >
+                        {cancellingId === booking.id
+                          ? "Отменяем..."
+                          : "Отменить бронь"}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {activeTab === "logs" && (
+          <section>
+            <div className="mb-4 rounded-2xl bg-white p-5 shadow-sm">
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-slate-900">
+                    Журнал действий
+                  </h2>
+
+                  <p className="mt-1 text-sm text-slate-600">
+                    Всего записей: {logs.length}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={refreshLogs}
+                  disabled={logsLoading}
+                  className="rounded-xl bg-blue-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+                >
+                  {logsLoading ? "Загрузка..." : "Обновить"}
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-slate-800">
+                    Поиск
+                  </label>
+
+                  <input
+                    type="text"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="Помещение, беседка, номер брони..."
+                    className="w-full rounded-xl border border-slate-300 p-3 text-slate-900 placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-slate-800">
+                    Тип действия
+                  </label>
+
+                  <select
+                    value={logActionFilter}
+                    onChange={(e) => setLogActionFilter(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-900"
+                  >
+                    <option value="all">Все действия</option>
+                    <option value="booking_created">
+                      Создание бронирования
+                    </option>
+                    <option value="booking_cancelled">
+                      Отмена бронирования
+                    </option>
+                    <option value="block_created">
+                      Закрытие беседки
+                    </option>
+                    <option value="block_removed">
+                      Снятие закрытия
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-slate-800">
+                    Кто выполнил действие
+                  </label>
+
+                  <select
+                    value={logActorFilter}
+                    onChange={(e) => setLogActorFilter(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-900"
+                  >
+                    <option value="all">Все участники</option>
+                    <option value="resident">Жильцы</option>
+                    <option value="admin">Администраторы</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="font-bold text-slate-900">
+                Найдено записей: {filteredLogs.length}
+              </h3>
+            </div>
+
+            {logsLoading ? (
+              <div className="rounded-2xl bg-white p-6 text-center text-slate-700 shadow">
+                Загружаем журнал действий...
+              </div>
+            ) : filteredLogs.length === 0 ? (
+              <div className="rounded-2xl bg-white p-6 text-center text-slate-700 shadow">
+                Записей по выбранным условиям нет.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded-2xl bg-white p-4 shadow-sm"
+                  >
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          log.actor_type === "admin"
+                            ? "bg-purple-100 text-purple-800"
+                            : "bg-blue-100 text-blue-800"
+                        }`}
+                      >
+                        {getActorLabel(log.actor_type)}
+                      </span>
+
+                      <span className="text-xs text-slate-500">
+                        {formatLogDateTime(log.created_at)}
+                      </span>
+                    </div>
+
+                    <h3 className="mb-3 font-bold text-slate-900">
+                      {getActionLabel(log.action)}
+                    </h3>
+
+                    <div className="space-y-1 text-sm text-slate-800">
+                      <p>
+                        <strong>Помещение:</strong>{" "}
+                        {getLogUnitLabel(log)}
+                      </p>
+
+                      {log.gazebo_number !== null && (
+                        <p>
+                          <strong>Беседка:</strong> №{log.gazebo_number}
+                        </p>
+                      )}
+
+                      {log.booking_date && (
+                        <p>
+                          <strong>Дата бронирования:</strong>{" "}
+                          {formatDate(log.booking_date)}
+                        </p>
+                      )}
+
+                      {log.start_time && log.end_time && (
+                        <p>
+                          <strong>Время:</strong>{" "}
+                          {formatTime(log.start_time)}–
+                          {formatTime(log.end_time)}
+                        </p>
+                      )}
+
+                      {log.booking_id !== null && (
+                        <p>
+                          <strong>Номер брони:</strong> {log.booking_id}
+                        </p>
+                      )}
+
+                      {log.block_id !== null && (
+                        <p>
+                          <strong>Номер закрытия:</strong> {log.block_id}
+                        </p>
+                      )}
+
+                      {log.reason && (
+                        <p>
+                          <strong>Причина:</strong> {log.reason}
+                        </p>
+                      )}
+
+                      <p className="pt-1 text-xs text-slate-500">
+                        Запись журнала №{log.id}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         )}
       </div>
     </main>
