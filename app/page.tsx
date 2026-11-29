@@ -88,11 +88,11 @@ function isGazeboFree(
 
 function getBookingLabel(booking: Booking) {
   if (booking.unit_type === "flat" && booking.unit_number) {
-    return `Кв ${booking.unit_number}`;
+    return `Кв. ${booking.unit_number}`;
   }
 
   if (booking.unit_type === "apartment" && booking.unit_number) {
-    return `Ап ${booking.unit_number}`;
+    return `Ап. ${booking.unit_number}`;
   }
 
   return "Занято";
@@ -104,6 +104,7 @@ export default function Home() {
 
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [selectedStart, setSelectedStart] = useState<number | null>(null);
+  const [selectedGazebo, setSelectedGazebo] = useState<number | null>(null);
   const [duration, setDuration] = useState(1);
 
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -123,7 +124,6 @@ export default function Home() {
   const [unitType, setUnitType] = useState<"flat" | "apartment">("flat");
   const [unitNumber, setUnitNumber] = useState("");
 
-  // Загрузка занятости беседок
   async function refreshBookings() {
     const response = await fetch(
       `/api/bookings?from=${todayKey}&to=${lastDate}`
@@ -350,27 +350,28 @@ export default function Home() {
     }
   }
 
-  // Проверка свободного времени
-  function isHourAvailable(hour: number) {
-    return (
-      isGazeboFree(1, selectedDate, hour, 1, bookings) ||
-      isGazeboFree(2, selectedDate, hour, 1, bookings)
+  // Проверка свободного времени выбранной беседки
+  function isSelectedGazeboAvailable(hours: number) {
+    if (selectedStart === null || selectedGazebo === null) {
+      return false;
+    }
+
+    return isGazeboFree(
+      selectedGazebo,
+      selectedDate,
+      selectedStart,
+      hours,
+      bookings
     );
   }
 
-  function isDurationAvailable(hours: number) {
-    if (selectedStart === null) return false;
-
-    return (
-      isGazeboFree(1, selectedDate, selectedStart, hours, bookings) ||
-      isGazeboFree(2, selectedDate, selectedStart, hours, bookings)
-    );
-  }
-
-  // Поиск бронирования, которое занимает конкретный час
-  function getHourBooking(hour: number) {
+  // Получение бронирования конкретной беседки на конкретный час
+  function getGazeboHourBooking(gazeboNumber: number, hour: number) {
     return bookings.find((booking) => {
-      if (booking.booking_date !== selectedDate) {
+      if (
+        booking.booking_date !== selectedDate ||
+        booking.gazebo_number !== gazeboNumber
+      ) {
         return false;
       }
 
@@ -383,11 +384,16 @@ export default function Home() {
 
   // Создание бронирования
   async function confirmBooking() {
-    if (selectedStart === null || !initData || bookingSubmitting) {
+    if (
+      selectedStart === null ||
+      selectedGazebo === null ||
+      !initData ||
+      bookingSubmitting
+    ) {
       return;
     }
 
-    if (!isDurationAvailable(duration)) {
+    if (!isSelectedGazeboAvailable(duration)) {
       setMessage("Это время уже занято. Выберите другое.");
       return;
     }
@@ -406,6 +412,7 @@ export default function Home() {
           bookingDate: selectedDate,
           startTime: `${String(selectedStart).padStart(2, "0")}:00`,
           durationHours: duration,
+          gazeboNumber: selectedGazebo,
         }),
       });
 
@@ -417,15 +424,15 @@ export default function Home() {
         );
       }
 
-      const gazeboNumber = result.booking?.gazebo_number;
+      const gazeboNumber =
+        result.booking?.gazebo_number ?? selectedGazebo;
 
       setMessage(
-        gazeboNumber
-          ? `Бронирование успешно создано! Вам назначена беседка №${gazeboNumber}.`
-          : "Бронирование успешно создано!"
+        `Бронирование успешно создано! Вам назначена беседка №${gazeboNumber}.`
       );
 
       setSelectedStart(null);
+      setSelectedGazebo(null);
       setDuration(1);
 
       await refreshBookings();
@@ -658,6 +665,7 @@ export default function Home() {
                         onClick={() => {
                           setSelectedDate(key);
                           setSelectedStart(null);
+                          setSelectedGazebo(null);
                           setMessage("");
                         }}
                         className={`rounded-xl py-3 text-center ${
@@ -684,7 +692,7 @@ export default function Home() {
                   </h2>
 
                   <p className="mt-1 text-sm text-slate-700">
-                    Выберите время начала бронирования
+                    Выберите свободную беседку в нужный час
                   </p>
 
                   {loading && (
@@ -700,43 +708,67 @@ export default function Home() {
                   )}
 
                   {!loading && !error && (
-                    <div className="mt-4 grid grid-cols-3 gap-2">
+                    <div className="mt-4 space-y-3">
                       {Array.from(
                         { length: 13 },
                         (_, index) => index + 10
-                      ).map((hour) => {
-                        const active = selectedStart === hour;
-                        const available = isHourAvailable(hour);
-                        const booking = getHourBooking(hour);
-
-                        return (
-                          <button
-                            key={hour}
-                            type="button"
-                            disabled={!available}
-                            onClick={() => {
-                              setSelectedStart(hour);
-                              setDuration(1);
-                              setMessage("");
-                            }}
-                            className={`rounded-xl border py-3 font-semibold ${
-                              !available
-                                ? "cursor-not-allowed border-slate-300 bg-slate-200 text-slate-600"
-                                : active
-                                  ? "border-green-800 bg-green-800 text-white"
-                                  : "border-green-300 bg-green-50 text-green-900"
-                            }`}
-                          >
+                      ).map((hour) => (
+                        <div
+                          key={hour}
+                          className="rounded-xl border border-slate-200 bg-slate-50 p-2"
+                        >
+                          <div className="mb-2 text-center text-sm font-bold text-slate-800">
                             {String(hour).padStart(2, "0")}:00
+                          </div>
 
-                            {!available && (
-                              <span className="block text-xs font-normal">
-                                {booking ? getBookingLabel(booking) : "Занято"}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                          <div className="grid grid-cols-2 gap-2">
+                            {[1, 2].map((gazeboNumber) => {
+                              const booking = getGazeboHourBooking(
+                                gazeboNumber,
+                                hour
+                              );
+
+                              const available = !booking;
+                              const active =
+                                selectedStart === hour &&
+                                selectedGazebo === gazeboNumber;
+
+                              return (
+                                <button
+                                  key={gazeboNumber}
+                                  type="button"
+                                  disabled={!available}
+                                  onClick={() => {
+                                    setSelectedStart(hour);
+                                    setSelectedGazebo(gazeboNumber);
+                                    setDuration(1);
+                                    setMessage("");
+                                  }}
+                                  className={`min-h-16 rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
+                                    !available
+                                      ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
+                                      : active
+                                        ? "border-green-800 bg-green-800 text-white"
+                                        : "border-green-300 bg-green-50 text-green-900"
+                                  }`}
+                                >
+                                  <span className="block">
+                                    Беседка №{gazeboNumber}
+                                  </span>
+
+                                  <span className="mt-1 block text-xs font-normal">
+                                    {booking
+                                      ? getBookingLabel(booking)
+                                      : active
+                                        ? "Выбрана"
+                                        : "Свободна"}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
 
@@ -750,71 +782,84 @@ export default function Home() {
                       <span className="h-3 w-3 rounded bg-slate-300" />
                       Занято
                     </span>
+
+                    <span className="flex items-center gap-1">
+                      <span className="h-3 w-3 rounded bg-green-800" />
+                      Выбрано
+                    </span>
                   </div>
                 </div>
 
-                {selectedStart !== null && !loading && !error && (
-                  <section className="mt-7 rounded-2xl bg-slate-100 p-4">
-                    <h2 className="text-lg font-bold text-slate-900">
-                      Продолжительность
-                    </h2>
+                {selectedStart !== null &&
+                  selectedGazebo !== null &&
+                  !loading &&
+                  !error && (
+                    <section className="mt-7 rounded-2xl bg-slate-100 p-4">
+                      <h2 className="text-lg font-bold text-slate-900">
+                        Продолжительность
+                      </h2>
 
-                    <div className="mt-3 grid grid-cols-3 gap-2">
-                      {Array.from(
-                        { length: Math.min(6, 23 - selectedStart) },
-                        (_, index) => index + 1
-                      ).map((hours) => {
-                        const available = isDurationAvailable(hours);
-
-                        return (
-                          <button
-                            key={hours}
-                            type="button"
-                            disabled={!available}
-                            onClick={() => {
-                              setDuration(hours);
-                              setMessage("");
-                            }}
-                            className={`rounded-xl border py-3 font-semibold ${
-                              !available
-                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
-                                : duration === hours
-                                  ? "border-green-800 bg-green-800 text-white"
-                                  : "border-slate-300 bg-white text-slate-900"
-                            }`}
-                          >
-                            {hours} ч.
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="mt-4 rounded-xl bg-white p-3 text-center">
-                      <p className="text-sm text-slate-700">
-                        Ваше время
+                      <p className="mt-1 text-sm text-slate-700">
+                        Выбрана беседка №{selectedGazebo}
                       </p>
 
-                      <p className="mt-1 text-xl font-bold text-green-900">
-                        {String(selectedStart).padStart(2, "0")}:00 —{" "}
-                        {String(selectedStart + duration).padStart(2, "0")}:00
-                      </p>
-                    </div>
+                      <div className="mt-3 grid grid-cols-3 gap-2">
+                        {Array.from(
+                          { length: Math.min(6, 23 - selectedStart) },
+                          (_, index) => index + 1
+                        ).map((hours) => {
+                          const available =
+                            isSelectedGazeboAvailable(hours);
 
-                    <button
-                      type="button"
-                      onClick={confirmBooking}
-                      disabled={
-                        !isDurationAvailable(duration) ||
-                        bookingSubmitting
-                      }
-                      className="mt-4 w-full rounded-xl bg-green-800 py-4 font-bold text-white disabled:bg-slate-400"
-                    >
-                      {bookingSubmitting
-                        ? "Создаём бронирование..."
-                        : "Забронировать"}
-                    </button>
-                  </section>
-                )}
+                          return (
+                            <button
+                              key={hours}
+                              type="button"
+                              disabled={!available}
+                              onClick={() => {
+                                setDuration(hours);
+                                setMessage("");
+                              }}
+                              className={`rounded-xl border py-3 font-semibold ${
+                                !available
+                                  ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                  : duration === hours
+                                    ? "border-green-800 bg-green-800 text-white"
+                                    : "border-slate-300 bg-white text-slate-900"
+                              }`}
+                            >
+                              {hours} ч.
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="mt-4 rounded-xl bg-white p-3 text-center">
+                        <p className="text-sm text-slate-700">
+                          Ваше время
+                        </p>
+
+                        <p className="mt-1 text-xl font-bold text-green-900">
+                          {String(selectedStart).padStart(2, "0")}:00 —{" "}
+                          {String(selectedStart + duration).padStart(2, "0")}:00
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={confirmBooking}
+                        disabled={
+                          !isSelectedGazeboAvailable(duration) ||
+                          bookingSubmitting
+                        }
+                        className="mt-4 w-full rounded-xl bg-green-800 py-4 font-bold text-white disabled:bg-slate-400"
+                      >
+                        {bookingSubmitting
+                          ? "Создаём бронирование..."
+                          : "Забронировать"}
+                      </button>
+                    </section>
+                  )}
 
                 {message && (
                   <div className="mt-4 rounded-xl bg-blue-100 p-4 text-sm font-medium text-blue-900">

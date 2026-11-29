@@ -1,4 +1,4 @@
- import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { parse, validate } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
 
@@ -118,6 +118,7 @@ export async function POST(request: NextRequest) {
       bookingDate,
       startTime,
       durationHours,
+      gazeboNumber,
     } = body;
 
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -136,7 +137,8 @@ export async function POST(request: NextRequest) {
       !initData ||
       !bookingDate ||
       !startTime ||
-      durationHours === undefined
+      durationHours === undefined ||
+      gazeboNumber === undefined
     ) {
       return NextResponse.json(
         {
@@ -176,6 +178,19 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           error: "Длительность должна быть от 1 до 6 часов.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      !Number.isInteger(gazeboNumber) ||
+      ![1, 2].includes(gazeboNumber)
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Выберите беседку №1 или №2.",
         },
         { status: 400 }
       );
@@ -237,7 +252,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Создаём бронирование через Supabase RPC
+    // Создаём бронирование выбранной беседки через Supabase RPC
     const { data, error: bookingError } =
       await supabaseAdmin.rpc("create_gazebo_booking", {
         p_telegram_user_id: telegramId,
@@ -245,6 +260,7 @@ export async function POST(request: NextRequest) {
         p_booking_date: bookingDate,
         p_start_time: startTime,
         p_duration_hours: durationHours,
+        p_gazebo_number: gazeboNumber,
       });
 
     if (bookingError) {
