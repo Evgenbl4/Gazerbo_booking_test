@@ -308,49 +308,53 @@ export async function POST(request: NextRequest) {
     }
 
     // После успешного бронирования получаем его запись из базы
-    const { data: savedBooking, error: savedBookingError } =
-      await supabaseAdmin
-        .from("bookings")
-        .select("id, booking_date, start_time, end_time, gazebo_number")
-        .eq("unit_id", membership.unit_id)
-        .eq("booking_date", bookingDate)
-        .eq("gazebo_number", gazeboNumber)
-        .eq("status", "active")
-        .maybeSingle();
+const { data: savedBooking, error: savedBookingError } =
+  await supabaseAdmin
+    .from("bookings")
+    .select("id, booking_date, start_time, end_time, gazebo_number")
+    .eq("unit_id", membership.unit_id)
+    .eq("booking_date", bookingDate)
+    .eq("gazebo_number", gazeboNumber)
+    .eq("status", "active")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
 
-    if (savedBookingError) {
-      console.error(
-        "Не удалось получить созданную бронь для журнала:",
-        savedBookingError
-      );
-    }
+if (savedBookingError) {
+  console.error(
+    "Не удалось получить созданную бронь для журнала:",
+    savedBookingError
+  );
+} else if (!savedBooking) {
+  console.error(
+    "Бронь создана, но не найдена для записи в журнал."
+  );
+} else {
+  // Записываем действие жильца в журнал
+  const { error: logError } = await supabaseAdmin
+    .from("logs")
+    .insert({
+      actor_type: "resident",
+      telegram_user_id: telegramUser.id,
+      unit_id: membership.unit_id,
+      action: "booking_created",
+      booking_id: savedBooking.id,
+      gazebo_number: savedBooking.gazebo_number,
+      booking_date: savedBooking.booking_date,
+      start_time: savedBooking.start_time,
+      end_time: savedBooking.end_time,
+      details: {
+        duration_hours: durationHours,
+      },
+    });
 
-    // Записываем действие жильца в журнал
-    if (savedBooking) {
-      const { error: logError } = await supabaseAdmin
-        .from("logs")
-        .insert({
-          actor_type: "resident",
-          telegram_user_id: telegramUser.id,
-          unit_id: membership.unit_id,
-          action: "booking_created",
-          booking_id: savedBooking.id,
-          gazebo_number: savedBooking.gazebo_number,
-          booking_date: savedBooking.booking_date,
-          start_time: savedBooking.start_time,
-          end_time: savedBooking.end_time,
-          details: {
-            duration_hours: durationHours,
-          },
-        });
-
-      if (logError) {
-        console.error(
-          "Ошибка записи создания бронирования в журнал:",
-          logError
-        );
-      }
-    }
+  if (logError) {
+    console.error(
+      "Ошибка записи создания бронирования в журнал:",
+      logError
+    );
+  }
+}
 
     return NextResponse.json({
       success: true,
