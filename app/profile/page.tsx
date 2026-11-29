@@ -23,14 +23,11 @@ type Membership = {
 
 type UnitRequest = {
   id: number;
-  unit_id: number;
-  telegram_user_id: string;
-  status: string;
-  created_at?: string;
-  unit?: {
-    unit_type: "flat" | "apartment";
-    unit_number: number;
-  };
+  unitId: number;
+  firstName: string;
+  unitType: "flat" | "apartment" | null;
+  unitNumber: number | null;
+  createdAt?: string;
 };
 
 export default function ProfilePage() {
@@ -82,7 +79,6 @@ export default function ProfilePage() {
       telegram.expand();
 
       setInitData(data);
-
       setTelegramReady(true);
       setTelegramChecking(false);
     }
@@ -140,7 +136,7 @@ export default function ProfilePage() {
 
       const result = await response.json();
 
-      if (!response.ok || !result.success) {
+      if (!response.ok) {
         throw new Error(
           result.error || "Не удалось загрузить заявки"
         );
@@ -316,7 +312,9 @@ export default function ProfilePage() {
   }
 
   const unitTitle =
-    membership?.unitType === "flat" ? "Квартира" : "Апартамент";
+    membership?.unitType === "flat"
+      ? "Квартира"
+      : "Апартамент";
 
   return (
     <main className="min-h-screen bg-slate-100 px-3 py-6">
@@ -368,7 +366,10 @@ export default function ProfilePage() {
 
               <button
                 type="button"
-                onClick={() => loadMembership()}
+                onClick={() => {
+                  loadMembership();
+                  loadRequests();
+                }}
                 className="mt-3 block w-full rounded-xl bg-red-700 py-3 font-bold text-white"
               >
                 Попробовать снова
@@ -511,56 +512,92 @@ export default function ProfilePage() {
             )}
 
           {/* Заявки второго аккаунта */}
-          {telegramReady &&
-            !requestsLoading &&
-            requests.length > 0 && (
-              <section className="mt-6 rounded-2xl border border-blue-300 bg-blue-50 p-5">
-                <h2 className="text-lg font-bold text-blue-950">
-                  Заявки на привязку
-                </h2>
+          {telegramReady && (
+            <section className="mt-6 rounded-2xl border border-blue-300 bg-blue-50 p-5">
+              <h2 className="text-lg font-bold text-blue-950">
+                Заявки на привязку
+              </h2>
 
-                <p className="mt-2 text-sm font-medium text-blue-900">
-                  Другие жильцы хотят привязать помещение к своему Telegram.
+              <p className="mt-2 text-sm font-medium text-blue-900">
+                Другие жильцы хотят привязать помещение к своему Telegram.
+              </p>
+
+              {requestsLoading && (
+                <p className="mt-4 text-sm text-blue-900">
+                  Загружаем заявки...
                 </p>
+              )}
 
-                {requests.map((request) => (
-                  <div
-                    key={request.id}
-                    className="mt-4 rounded-xl border border-blue-200 bg-white p-4"
-                  >
-                    <p className="font-bold text-slate-900">
-                      Заявка #{request.id}
-                    </p>
+              {!requestsLoading && requests.length === 0 && (
+                <p className="mt-4 text-sm text-slate-700">
+                  Новых заявок нет.
+                </p>
+              )}
 
-                    <p className="mt-2 text-sm text-slate-700">
-                      Статус: {request.status}
-                    </p>
+              {!requestsLoading &&
+                requests.map((request) => {
+                  const requestUnitTitle =
+                    request.unitType === "flat"
+                      ? "Квартира"
+                      : request.unitType === "apartment"
+                        ? "Апартамент"
+                        : "Помещение";
 
-                    <div className="mt-3 grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleRequest(request.id, "approve")
-                        }
-                        className="rounded-xl bg-green-800 py-3 font-bold text-white"
-                      >
-                        Подтвердить
-                      </button>
+                  return (
+                    <div
+                      key={request.id}
+                      className="mt-4 rounded-xl border border-blue-200 bg-white p-4"
+                    >
+                      <p className="font-bold text-slate-900">
+                        Заявка #{request.id}
+                      </p>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleRequest(request.id, "reject")
-                        }
-                        className="rounded-xl bg-red-700 py-3 font-bold text-white"
-                      >
-                        Отклонить
-                      </button>
+                      <div className="mt-3 rounded-xl bg-slate-50 p-3">
+                        <p className="text-sm text-slate-600">
+                          Кто отправил заявку:
+                        </p>
+
+                        <p className="mt-1 text-lg font-bold text-slate-900">
+                          {request.firstName || "Имя не указано"}
+                        </p>
+
+                        <p className="mt-3 text-sm text-slate-600">
+                          На привязку помещения:
+                        </p>
+
+                        <p className="mt-1 font-bold text-slate-900">
+                          {request.unitNumber !== null
+                            ? `${requestUnitTitle} №${request.unitNumber}`
+                            : "Номер не указан"}
+                        </p>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequest(request.id, "approve")
+                          }
+                          className="rounded-xl bg-green-800 py-3 font-bold text-white"
+                        >
+                          Подтвердить
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequest(request.id, "reject")
+                          }
+                          className="rounded-xl bg-red-700 py-3 font-bold text-white"
+                        >
+                          Отклонить
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </section>
-            )}
+                  );
+                })}
+            </section>
+          )}
 
           {/* Сообщения */}
           {message && (
