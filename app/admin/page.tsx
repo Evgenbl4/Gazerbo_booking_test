@@ -39,9 +39,17 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [initData, setInitData] = useState("");
   const [cancellingId, setCancellingId] = useState<number | null>(null);
+  const [blocking, setBlocking] = useState(false);
+
+  const [gazeboNumber, setGazeboNumber] = useState("1");
+  const [bookingDate, setBookingDate] = useState("");
+  const [startTime, setStartTime] = useState("10:00");
+  const [endTime, setEndTime] = useState("11:00");
+  const [reason, setReason] = useState("");
 
   useEffect(() => {
     const loadBookings = async () => {
@@ -98,6 +106,7 @@ export default function AdminPage() {
 
     try {
       setError("");
+      setSuccess("");
       setCancellingId(bookingId);
 
       const response = await fetch("/api/admin/bookings/cancel", {
@@ -128,6 +137,8 @@ export default function AdminPage() {
             : booking
         )
       );
+
+      setSuccess("Бронирование успешно отменено.");
     } catch (err) {
       console.error(err);
       setError(
@@ -137,6 +148,67 @@ export default function AdminPage() {
       );
     } finally {
       setCancellingId(null);
+    }
+  };
+
+  const createBlock = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    try {
+      setError("");
+      setSuccess("");
+
+      if (!bookingDate || !startTime || !endTime) {
+        setError("Заполните дату и время закрытия.");
+        return;
+      }
+
+      if (startTime >= endTime) {
+        setError("Время окончания должно быть позже времени начала.");
+        return;
+      }
+
+      setBlocking(true);
+
+      const response = await fetch("/api/admin/blocks", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          gazeboNumber: Number(gazeboNumber),
+          bookingDate,
+          startTime,
+          endTime,
+          reason,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Не удалось закрыть беседку.");
+      }
+
+      setSuccess(
+        `Беседка №${gazeboNumber} закрыта ${new Date(
+          `${bookingDate}T12:00:00`
+        ).toLocaleDateString("ru-RU")} с ${startTime} до ${endTime}.`
+      );
+
+      setReason("");
+      setStartTime("10:00");
+      setEndTime("11:00");
+    } catch (err) {
+      console.error(err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ошибка при закрытии беседки."
+      );
+    } finally {
+      setBlocking(false);
     }
   };
 
@@ -160,7 +232,7 @@ export default function AdminPage() {
     return (
       <main className="min-h-screen bg-slate-100 p-5 text-center">
         <p className="mt-10 text-slate-600">
-          Загружаем бронирования...
+          Загружаем панель администратора...
         </p>
       </main>
     );
@@ -189,6 +261,7 @@ export default function AdminPage() {
   return (
     <main className="min-h-screen bg-slate-100 px-4 py-6">
       <div className="mx-auto max-w-3xl">
+
         <div className="mb-6 flex items-center justify-between">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">
@@ -213,6 +286,109 @@ export default function AdminPage() {
             {error}
           </div>
         )}
+
+        {success && (
+          <div className="mb-4 rounded-xl bg-green-100 p-4 text-sm text-green-700">
+            {success}
+          </div>
+        )}
+
+        {/* Форма закрытия беседки */}
+        <section className="mb-7 rounded-2xl bg-white p-5 shadow-sm">
+          <h2 className="mb-4 text-xl font-bold text-slate-900">
+            Закрыть беседку
+          </h2>
+
+          <form onSubmit={createBlock} className="space-y-4">
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                Номер беседки
+              </label>
+
+              <select
+                value={gazeboNumber}
+                onChange={(e) => setGazeboNumber(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white p-3"
+              >
+                <option value="1">Беседка №1</option>
+                <option value="2">Беседка №2</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                Дата закрытия
+              </label>
+
+              <input
+                type="date"
+                value={bookingDate}
+                onChange={(e) => setBookingDate(e.target.value)}
+                required
+                className="w-full rounded-xl border border-slate-300 p-3"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">
+                  Время начала
+                </label>
+
+                <input
+                  type="time"
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-slate-300 p-3"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">
+                  Время окончания
+                </label>
+
+                <input
+                  type="time"
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-slate-300 p-3"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                Причина закрытия
+              </label>
+
+              <input
+                type="text"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Например: ремонт, обслуживание"
+                maxLength={200}
+                className="w-full rounded-xl border border-slate-300 p-3"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={blocking}
+              className="w-full rounded-xl bg-amber-600 py-3 font-bold text-white active:bg-amber-700 disabled:opacity-50"
+            >
+              {blocking ? "Закрываем беседку..." : "Закрыть беседку"}
+            </button>
+          </form>
+        </section>
+
+        {/* Список бронирований */}
+        <h2 className="mb-4 text-xl font-bold text-slate-900">
+          Бронирования
+        </h2>
 
         {bookings.length === 0 ? (
           <div className="rounded-2xl bg-white p-6 text-center text-slate-500 shadow">
@@ -270,7 +446,7 @@ export default function AdminPage() {
                     type="button"
                     onClick={() => cancelBooking(booking.id)}
                     disabled={cancellingId !== null}
-                    className="mt-4 w-full rounded-xl bg-red-600 py-3 font-semibold text-white active:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="mt-4 w-full rounded-xl bg-red-600 py-3 font-semibold text-white active:bg-red-700 disabled:opacity-50"
                   >
                     {cancellingId === booking.id
                       ? "Отменяем..."
