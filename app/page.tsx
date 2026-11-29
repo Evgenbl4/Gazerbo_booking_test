@@ -26,6 +26,15 @@ type Booking = {
   unit_number?: number | null;
 };
 
+type GazeboBlock = {
+  id: number;
+  gazebo_number: number;
+  booking_date: string;
+  start_time: string;
+  end_time: string;
+  reason: string | null;
+};
+
 type Membership = {
   id: number;
   status: "active" | "pending";
@@ -68,11 +77,12 @@ function isGazeboFree(
   date: string,
   start: number,
   duration: number,
-  bookings: Booking[]
+  bookings: Booking[],
+  blocks: GazeboBlock[]
 ) {
   const end = start + duration;
 
-  return !bookings.some((booking) => {
+  const hasBooking = bookings.some((booking) => {
     if (
       booking.booking_date !== date ||
       booking.gazebo_number !== gazeboNumber
@@ -85,6 +95,22 @@ function isGazeboFree(
 
     return start < bookingEnd && end > bookingStart;
   });
+
+  const hasBlock = blocks.some((block) => {
+    if (
+      block.booking_date !== date ||
+      block.gazebo_number !== gazeboNumber
+    ) {
+      return false;
+    }
+
+    const blockStart = hourFromTime(block.start_time);
+    const blockEnd = hourFromTime(block.end_time);
+
+    return start < blockEnd && end > blockStart;
+  });
+
+  return !hasBooking && !hasBlock;
 }
 
 function getBookingLabel(booking: Booking) {
@@ -117,6 +143,7 @@ export default function Home() {
   const [duration, setDuration] = useState(1);
 
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [blocks, setBlocks] = useState<GazeboBlock[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -152,6 +179,7 @@ export default function Home() {
     }
 
     setBookings(result.bookings ?? []);
+    setBlocks(result.blocks ?? []);
   }
 
   useEffect(() => {
@@ -176,6 +204,7 @@ export default function Home() {
 
         if (!cancelled) {
           setBookings(result.bookings ?? []);
+          setBlocks(result.blocks ?? []);
         }
       } catch (error) {
         console.error("Ошибка загрузки календаря:", error);
@@ -415,7 +444,7 @@ export default function Home() {
     }
   }
 
-  // Проверка, принадлежит ли бронь текущему помещению
+  // Проверка принадлежности брони помещению пользователя
   function isMyBooking(booking: Booking) {
     if (!membership || membership.status !== "active") {
       return false;
@@ -509,7 +538,8 @@ export default function Home() {
       selectedDate,
       selectedStart,
       hours,
-      bookings
+      bookings,
+      blocks
     );
   }
 
@@ -530,6 +560,23 @@ export default function Home() {
     });
   }
 
+  // Получение закрытия конкретной беседки на конкретный час
+  function getGazeboHourBlock(gazeboNumber: number, hour: number) {
+    return blocks.find((block) => {
+      if (
+        block.booking_date !== selectedDate ||
+        block.gazebo_number !== gazeboNumber
+      ) {
+        return false;
+      }
+
+      const start = hourFromTime(block.start_time);
+      const end = hourFromTime(block.end_time);
+
+      return hour >= start && hour < end;
+    });
+  }
+
   // Создание бронирования
   async function confirmBooking() {
     if (
@@ -542,7 +589,7 @@ export default function Home() {
     }
 
     if (!isSelectedGazeboAvailable(duration)) {
-      setMessage("Это время уже занято. Выберите другое.");
+      setMessage("Это время занято или беседка закрыта. Выберите другое.");
       return;
     }
 
@@ -891,7 +938,14 @@ export default function Home() {
                                 hour
                               );
 
-                              const available = !booking;
+                              const block = getGazeboHourBlock(
+                                gazeboNumber,
+                                hour
+                              );
+
+                              const isBlocked = Boolean(block);
+                              const available = !booking && !block;
+
                               const myBooking =
                                 booking !== undefined &&
                                 booking !== null &&
@@ -931,29 +985,33 @@ export default function Home() {
                                     setMessage("");
                                   }}
                                   className={`min-h-16 rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
-                                    booking && !myBooking
-                                      ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
-                                      : myBooking
-                                        ? "border-red-300 bg-red-50 text-red-800"
-                                        : active
-                                          ? "border-green-800 bg-green-800 text-white"
-                                          : "border-green-300 bg-green-50 text-green-900"
+                                    isBlocked
+                                      ? "cursor-not-allowed border-slate-400 bg-slate-300 text-slate-900"
+                                      : booking && !myBooking
+                                        ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
+                                        : myBooking
+                                          ? "border-red-300 bg-red-50 text-red-900"
+                                          : active
+                                            ? "border-green-800 bg-green-800 text-white"
+                                            : "border-green-300 bg-green-50 text-green-950"
                                   }`}
                                 >
                                   <span className="block">
                                     Беседка №{gazeboNumber}
                                   </span>
 
-                                  <span className="mt-1 block text-xs font-normal">
+                                  <span className="mt-1 block text-xs font-medium">
                                     {isCancelling
                                       ? "Отменяем..."
-                                      : booking
-                                        ? myBooking
-                                          ? `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
-                                          : getBookingLabel(booking)
-                                        : active
-                                          ? "Выбрана"
-                                          : "Свободна"}
+                                      : isBlocked
+                                        ? "Закрыто"
+                                        : booking
+                                          ? myBooking
+                                            ? `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
+                                            : getBookingLabel(booking)
+                                          : active
+                                            ? "Выбрана"
+                                            : "Свободна"}
                                   </span>
                                 </button>
                               );
@@ -974,6 +1032,11 @@ export default function Home() {
                   <span className="flex items-center gap-1">
                     <span className="h-3 w-3 rounded bg-slate-300" />
                     Занято
+                  </span>
+
+                  <span className="flex items-center gap-1">
+                    <span className="h-3 w-3 rounded bg-slate-400" />
+                    Закрыто
                   </span>
 
                   <span className="flex items-center gap-1">
@@ -1019,7 +1082,7 @@ export default function Home() {
                               }}
                               className={`rounded-xl border py-3 font-semibold ${
                                 !available
-                                  ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                  ? "cursor-not-allowed border-slate-300 bg-slate-200 text-slate-600"
                                   : duration === hours
                                     ? "border-green-800 bg-green-800 text-white"
                                     : "border-slate-300 bg-white text-slate-900"

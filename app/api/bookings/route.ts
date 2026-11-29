@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { parse, validate } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
 
-// Получение бронирований для календаря
+// Получение бронирований и закрытий для календаря
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
@@ -20,6 +20,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    // Загружаем активные бронирования
     const { data: bookings, error: bookingsError } =
       await supabaseAdmin
         .from("bookings")
@@ -44,6 +45,31 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    // Загружаем закрытия беседок
+    const { data: blocks, error: blocksError } =
+      await supabaseAdmin
+        .from("gazebo_blocks")
+        .select(
+          "id, gazebo_number, booking_date, start_time, end_time, reason"
+        )
+        .gte("booking_date", from)
+        .lte("booking_date", to)
+        .order("booking_date", { ascending: true })
+        .order("start_time", { ascending: true });
+
+    if (blocksError) {
+      console.error("Ошибка загрузки закрытий:", blocksError);
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не удалось загрузить информацию о закрытиях беседок.",
+        },
+        { status: 500 }
+      );
+    }
+
+    // Получаем номера помещений
     const unitIds = [
       ...new Set((bookings ?? []).map((booking) => booking.unit_id)),
     ];
@@ -76,6 +102,7 @@ export async function GET(request: NextRequest) {
       units = unitsData ?? [];
     }
 
+    // Формируем список бронирований
     const result = (bookings ?? []).map((booking) => {
       const unit = units.find(
         (item) => item.id === booking.unit_id
@@ -92,9 +119,11 @@ export async function GET(request: NextRequest) {
       };
     });
 
+    // Возвращаем бронирования и закрытия
     return NextResponse.json({
       success: true,
       bookings: result,
+      blocks: blocks ?? [],
     });
   } catch (error) {
     console.error("Ошибка GET /api/bookings:", error);
@@ -102,7 +131,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: "Не удалось загрузить бронирования.",
+        error: "Не удалось загрузить данные календаря.",
       },
       { status: 500 }
     );
@@ -253,7 +282,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Создаём бронирование выбранной беседки через Supabase RPC
+    // Создаём бронирование через Supabase RPC
     const { data, error: bookingError } =
       await supabaseAdmin.rpc("create_gazebo_booking", {
         p_telegram_user_id: telegramId,
