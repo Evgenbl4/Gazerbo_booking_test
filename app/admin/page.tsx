@@ -144,7 +144,9 @@ export default function AdminPage() {
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        throw new Error(result.error || "Не удалось загрузить журнал действий.");
+        throw new Error(
+          result.error || "Не удалось загрузить журнал действий."
+        );
       }
 
       setLogs(result.logs || []);
@@ -396,39 +398,90 @@ export default function AdminPage() {
     if (!unit) return "Помещение не найдено";
 
     return unit.unit_type === "flat"
-      ? `Кв. ${unit.unit_number}`
-      : `Ап. ${unit.unit_number}`;
+      ? `Квартира №${unit.unit_number}`
+      : `Апартамент №${unit.unit_number}`;
   };
 
   const getLogUnitLabel = (log: LogEntry) => {
     if (log.unit_type === "flat" && log.unit_number !== null) {
-      return `Кв. ${log.unit_number}`;
+      return `Квартира №${log.unit_number}`;
     }
 
     if (log.unit_type === "apartment" && log.unit_number !== null) {
-      return `Ап. ${log.unit_number}`;
+      return `Апартамент №${log.unit_number}`;
     }
 
-    return "—";
+    return "Помещение не указано";
+  };
+
+  const actionLabels: Record<string, string> = {
+    booking_created: "Создано бронирование",
+    booking_cancelled: "Бронирование отменено",
+    block_created: "Беседка закрыта",
+    block_removed: "Закрытие беседки снято",
+    unit_binding_created: "Аккаунт привязан к помещению",
+    unit_binding_requested: "Запрошена привязка второго аккаунта",
+    unit_unbound: "Аккаунт отвязан от помещения",
+    unit_member_approved: "Подтверждён второй жилец",
+    unit_member_request_rejected: "Заявка второго жильца отклонена",
+    unit_member_removed: "Аккаунт жильца удалён",
   };
 
   const getActionLabel = (action: string) => {
-    switch (action) {
-      case "booking_created":
-        return "Создание бронирования";
-      case "booking_cancelled":
-        return "Отмена бронирования";
-      case "block_created":
-        return "Закрытие беседки";
-      case "block_removed":
-        return "Снятие закрытия";
-      default:
-        return action;
-    }
+    return actionLabels[action] || "Другое действие";
   };
 
   const getActorLabel = (actorType: string) => {
-    return actorType === "admin" ? "Администратор" : "Жилец";
+    if (actorType === "admin") return "Администратор";
+    if (actorType === "resident") return "Жилец";
+    return "Система";
+  };
+
+  const getLogDescription = (log: LogEntry) => {
+    const details = log.details || {};
+    const unit = getLogUnitLabel(log);
+
+    const removedName =
+      typeof details.removedFirstName === "string"
+        ? details.removedFirstName
+        : "";
+
+    switch (log.action) {
+      case "booking_created":
+        return `${unit} забронировал беседку №${log.gazebo_number ?? "?"}.`;
+
+      case "booking_cancelled":
+        return `${unit}: бронирование беседки №${log.gazebo_number ?? "?"} отменено.`;
+
+      case "block_created":
+        return `Администратор закрыл беседку №${log.gazebo_number ?? "?"}.`;
+
+      case "block_removed":
+        return `Администратор снял закрытие беседки №${log.gazebo_number ?? "?"}.`;
+
+      case "unit_binding_created":
+        return `Аккаунт жильца привязан к помещению: ${unit}.`;
+
+      case "unit_binding_requested":
+        return `Для помещения ${unit} запрошена привязка второго аккаунта.`;
+
+      case "unit_unbound":
+        return `Жилец отвязал свой аккаунт от помещения ${unit}.`;
+
+      case "unit_member_approved":
+        return `Заявка на добавление второго жильца в помещение ${unit} подтверждена.`;
+
+      case "unit_member_request_rejected":
+        return `Заявка на добавление второго жильца в помещение ${unit} отклонена.`;
+
+      case "unit_member_removed":
+        return removedName
+          ? `${removedName}: аккаунт удалён из помещения ${unit}.`
+          : `Аккаунт другого жильца удалён из помещения ${unit}.`;
+
+      default:
+        return "Зафиксировано действие в системе.";
+    }
   };
 
   const formatDate = (date: string) => {
@@ -441,7 +494,7 @@ export default function AdminPage() {
     return new Date(date).toLocaleString("ru-RU", {
       timeZone: "Europe/Moscow",
       day: "2-digit",
-      month: "2-digit",
+      month: "long",
       year: "numeric",
       hour: "2-digit",
       minute: "2-digit",
@@ -457,6 +510,7 @@ export default function AdminPage() {
 
     const searchText = [
       getActionLabel(log.action),
+      getLogDescription(log),
       getActorLabel(log.actor_type),
       getLogUnitLabel(log),
       log.gazebo_number ? `Беседка №${log.gazebo_number}` : "",
@@ -464,11 +518,14 @@ export default function AdminPage() {
       log.block_id ? `Закрытие ${log.block_id}` : "",
       log.reason || "",
       log.booking_date || "",
+      JSON.stringify(log.details || {}),
     ]
       .join(" ")
       .toLowerCase();
 
-    const matchesSearch = searchText.includes(logSearch.toLowerCase().trim());
+    const matchesSearch = searchText.includes(
+      logSearch.toLowerCase().trim()
+    );
 
     return matchesAction && matchesActor && matchesSearch;
   });
@@ -537,7 +594,6 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Переключение разделов */}
         <div className="mb-6 grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -566,7 +622,6 @@ export default function AdminPage() {
 
         {activeTab === "management" && (
           <>
-            {/* Форма закрытия беседки */}
             <section className="mb-7 rounded-2xl bg-white p-5 shadow-sm">
               <h2 className="mb-4 text-xl font-bold text-slate-900">
                 Закрыть беседку
@@ -657,7 +712,6 @@ export default function AdminPage() {
               </form>
             </section>
 
-            {/* Список закрытий */}
             <section className="mb-8">
               <h2 className="mb-4 text-xl font-bold text-slate-900">
                 Закрытия беседок
@@ -722,7 +776,6 @@ export default function AdminPage() {
               )}
             </section>
 
-            {/* Список бронирований */}
             <h2 className="mb-4 text-xl font-bold text-slate-900">
               Бронирования
             </h2>
@@ -801,11 +854,11 @@ export default function AdminPage() {
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900">
-                    Журнал действий
+                    История событий
                   </h2>
 
                   <p className="mt-1 text-sm text-slate-600">
-                    Всего записей: {logs.length}
+                    Всего событий: {logs.length}
                   </p>
                 </div>
 
@@ -822,21 +875,21 @@ export default function AdminPage() {
               <div className="space-y-3">
                 <div>
                   <label className="mb-1 block text-sm font-semibold text-slate-800">
-                    Поиск
+                    Поиск по журналу
                   </label>
 
                   <input
                     type="text"
                     value={logSearch}
                     onChange={(e) => setLogSearch(e.target.value)}
-                    placeholder="Помещение, беседка, номер брони..."
+                    placeholder="Например: квартира 89, Татьяна, беседка 1..."
                     className="w-full rounded-xl border border-slate-300 p-3 text-slate-900 placeholder:text-slate-500"
                   />
                 </div>
 
                 <div>
                   <label className="mb-1 block text-sm font-semibold text-slate-800">
-                    Тип действия
+                    Фильтр по событию
                   </label>
 
                   <select
@@ -844,7 +897,7 @@ export default function AdminPage() {
                     onChange={(e) => setLogActionFilter(e.target.value)}
                     className="w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-900"
                   >
-                    <option value="all">Все действия</option>
+                    <option value="all">Все события</option>
                     <option value="booking_created">
                       Создание бронирования
                     </option>
@@ -855,7 +908,25 @@ export default function AdminPage() {
                       Закрытие беседки
                     </option>
                     <option value="block_removed">
-                      Снятие закрытия
+                      Снятие закрытия беседки
+                    </option>
+                    <option value="unit_binding_created">
+                      Привязка аккаунта
+                    </option>
+                    <option value="unit_binding_requested">
+                      Запрос второго аккаунта
+                    </option>
+                    <option value="unit_unbound">
+                      Отвязка аккаунта
+                    </option>
+                    <option value="unit_member_approved">
+                      Подтверждение второго жильца
+                    </option>
+                    <option value="unit_member_request_rejected">
+                      Отклонение заявки
+                    </option>
+                    <option value="unit_member_removed">
+                      Удаление аккаунта жильца
                     </option>
                   </select>
                 </div>
@@ -880,7 +951,7 @@ export default function AdminPage() {
 
             <div className="mb-3 flex items-center justify-between gap-2">
               <h3 className="font-bold text-slate-900">
-                Найдено записей: {filteredLogs.length}
+                Найдено событий: {filteredLogs.length}
               </h3>
             </div>
 
@@ -890,14 +961,14 @@ export default function AdminPage() {
               </div>
             ) : filteredLogs.length === 0 ? (
               <div className="rounded-2xl bg-white p-6 text-center text-slate-700 shadow">
-                Записей по выбранным условиям нет.
+                Событий по выбранным условиям нет.
               </div>
             ) : (
               <div className="space-y-3">
                 {filteredLogs.map((log) => (
                   <div
                     key={log.id}
-                    className="rounded-2xl bg-white p-4 shadow-sm"
+                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
                   >
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <span
@@ -915,11 +986,15 @@ export default function AdminPage() {
                       </span>
                     </div>
 
-                    <h3 className="mb-3 font-bold text-slate-900">
+                    <h3 className="mb-2 text-base font-bold text-slate-900">
                       {getActionLabel(log.action)}
                     </h3>
 
-                    <div className="space-y-1 text-sm text-slate-800">
+                    <p className="mb-3 rounded-xl bg-slate-50 p-3 text-sm leading-relaxed text-slate-800">
+                      {getLogDescription(log)}
+                    </p>
+
+                    <div className="space-y-1 text-sm text-slate-700">
                       <p>
                         <strong>Помещение:</strong>{" "}
                         {getLogUnitLabel(log)}
@@ -948,7 +1023,7 @@ export default function AdminPage() {
 
                       {log.booking_id !== null && (
                         <p>
-                          <strong>Номер брони:</strong> {log.booking_id}
+                          <strong>Номер бронирования:</strong> {log.booking_id}
                         </p>
                       )}
 
@@ -963,10 +1038,10 @@ export default function AdminPage() {
                           <strong>Причина:</strong> {log.reason}
                         </p>
                       )}
+                    </div>
 
-                      <p className="pt-1 text-xs text-slate-500">
-                        Запись журнала №{log.id}
-                      </p>
+                    <div className="mt-3 border-t border-slate-100 pt-2 text-xs text-slate-400">
+                      Номер записи: {log.id}
                     </div>
                   </div>
                 ))}
