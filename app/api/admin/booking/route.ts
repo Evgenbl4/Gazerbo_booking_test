@@ -19,6 +19,7 @@ export async function POST(request: NextRequest) {
       throw new Error("Не настроен токен Telegram");
     }
 
+    // Проверяем подлинность данных Telegram
     validate(initData, botToken, { expiresIn: 3600 });
 
     const telegramData = parse(initData);
@@ -39,6 +40,8 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (userError || !telegramUser) {
+      console.error("Ошибка поиска пользователя:", userError);
+
       return NextResponse.json(
         { success: false, error: "Пользователь не найден" },
         { status: 403 }
@@ -53,6 +56,8 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (adminError || !admin) {
+      console.error("Ошибка проверки администратора:", adminError);
+
       return NextResponse.json(
         { success: false, error: "Нет прав администратора" },
         { status: 403 }
@@ -71,7 +76,7 @@ export async function POST(request: NextRequest) {
         status,
         created_at,
         cancelled_at,
-        units (
+        units!bookings_unit_id_fkey (
           unit_type,
           unit_number
         )
@@ -80,6 +85,7 @@ export async function POST(request: NextRequest) {
       .order("start_time", { ascending: false });
 
     if (bookingsError) {
+      console.error("Ошибка получения бронирований из Supabase:", bookingsError);
       throw bookingsError;
     }
 
@@ -93,7 +99,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: "Не удалось загрузить бронирования",
+        error:
+          error instanceof Error
+            ? error.message
+            : "Не удалось загрузить бронирования",
       },
       { status: 500 }
     );
