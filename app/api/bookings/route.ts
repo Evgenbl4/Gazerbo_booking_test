@@ -1,67 +1,116 @@
-import { NextResponse } from "next/server";
-import { validate, parse } from "@tma.js/init-data-node";
+ import { NextRequest, NextResponse } from "next/server";
+import { parse, validate } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
 
-export const runtime = "nodejs";
-
-// Загрузка занятости беседок
-export async function GET(request: Request) {
+// Получение бронирований для календаря
+export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
+
     const from = searchParams.get("from");
     const to = searchParams.get("to");
 
     if (!from || !to) {
       return NextResponse.json(
-        { success: false, error: "Не указаны даты" },
+        {
+          success: false,
+          error: "Не указан период календаря.",
+        },
         { status: 400 }
       );
     }
 
-    const { data, error } = await supabaseAdmin
-      .from("bookings")
-      .select("booking_date, start_time, end_time, gazebo_number")
-      .eq("status", "active")
-      .gte("booking_date", from)
-      .lte("booking_date", to)
-      .order("booking_date")
-      .order("start_time");
+    const { data: bookings, error: bookingsError } =
+      await supabaseAdmin
+        .from("bookings")
+        .select(
+          "booking_date, start_time, end_time, gazebo_number, unit_id"
+        )
+        .eq("status", "active")
+        .gte("booking_date", from)
+        .lte("booking_date", to)
+        .order("booking_date", { ascending: true })
+        .order("start_time", { ascending: true });
 
-    if (error) {
-      console.error("Ошибка Supabase:", error);
+    if (bookingsError) {
+      console.error("Ошибка загрузки бронирований:", bookingsError);
 
       return NextResponse.json(
-        { success: false, error: "Не удалось загрузить бронирования" },
+        {
+          success: false,
+          error: "Не удалось загрузить бронирования.",
+        },
         { status: 500 }
       );
     }
 
+    const unitIds = [
+      ...new Set((bookings ?? []).map((booking) => booking.unit_id)),
+    ];
+
+    let units: {
+      id: number;
+      unit_type: "flat" | "apartment";
+      unit_number: number;
+    }[] = [];
+
+    if (unitIds.length > 0) {
+      const { data: unitsData, error: unitsError } =
+        await supabaseAdmin
+          .from("units")
+          .select("id, unit_type, unit_number")
+          .in("id", unitIds);
+
+      if (unitsError) {
+        console.error("Ошибка загрузки помещений:", unitsError);
+
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Не удалось загрузить информацию о помещениях.",
+          },
+          { status: 500 }
+        );
+      }
+
+      units = unitsData ?? [];
+    }
+
+    const result = (bookings ?? []).map((booking) => {
+      const unit = units.find(
+        (item) => item.id === booking.unit_id
+      );
+
+      return {
+        booking_date: booking.booking_date,
+        start_time: booking.start_time,
+        end_time: booking.end_time,
+        gazebo_number: booking.gazebo_number,
+        unit_type: unit?.unit_type ?? null,
+        unit_number: unit?.unit_number ?? null,
+      };
+    });
+
     return NextResponse.json({
       success: true,
-      bookings: data ?? [],
+      bookings: result,
     });
   } catch (error) {
-    console.error("Ошибка API:", error);
+    console.error("Ошибка GET /api/bookings:", error);
 
     return NextResponse.json(
-      { success: false, error: "Внутренняя ошибка сервера" },
+      {
+        success: false,
+        error: "Не удалось загрузить бронирования.",
+      },
       { status: 500 }
     );
   }
 }
 
 // Создание бронирования
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
-    const botToken = process.env.TELEGRAM_BOT_TOKEN;
-
-    if (!botToken) {
-      return NextResponse.json(
-        { success: false, error: "Токен бота не настроен" },
-        { status: 500 }
-      );
-    }
-
     const body = await request.json();
 
     const {
@@ -71,123 +120,141 @@ export async function POST(request: Request) {
       durationHours,
     } = body;
 
-    // Проверяем переданные данные
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+    if (!botToken) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не настроен Telegram Bot Token.",
+        },
+        { status: 500 }
+      );
+    }
+
     if (
-      typeof initData !== "string" ||
       !initData ||
-      typeof bookingDate !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(bookingDate) ||
-      typeof startTime !== "string" ||
-      !/^\d{2}:\d{2}$/.test(startTime) ||
-      !Number.isInteger(durationHours)
+      !bookingDate ||
+      !startTime ||
+      durationHours === undefined
     ) {
       return NextResponse.json(
         {
           success: false,
-          error: "Проверьте переданные данные бронирования",
+          error: "Не заполнены обязательные данные.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Некорректная дата.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!/^\d{2}:\d{2}$/.test(startTime)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Некорректное время.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      !Number.isInteger(durationHours) ||
+      durationHours < 1 ||
+      durationHours > 6
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Длительность должна быть от 1 до 6 часов.",
         },
         { status: 400 }
       );
     }
 
     // Проверяем подлинность данных Telegram
-    validate(initData, botToken, { expiresIn: 3600 });
+    validate(initData, botToken, {
+      expiresIn: 3600,
+    });
 
     const telegramData = parse(initData);
-    const telegramUser = telegramData.user;
 
-    if (!telegramUser?.id) {
+    if (!telegramData.user) {
       return NextResponse.json(
         {
           success: false,
-          error: "Не удалось определить пользователя Telegram",
+          error: "Не удалось определить пользователя Telegram.",
         },
         { status: 401 }
       );
     }
 
-    // Находим пользователя в базе данных
-    const { data: userRecord, error: userError } = await supabaseAdmin
-      .from("telegram_users")
-      .select("id")
-      .eq("telegram_id", String(telegramUser.id))
-      .maybeSingle();
+    const telegramId = String(telegramData.user.id);
 
-    if (userError) {
-      console.error("Ошибка поиска пользователя:", userError);
+    // Находим пользователя в базе
+    const { data: telegramUser, error: userError } =
+      await supabaseAdmin
+        .from("telegram_users")
+        .select("id")
+        .eq("telegram_id", telegramId)
+        .maybeSingle();
 
+    if (userError || !telegramUser) {
       return NextResponse.json(
         {
           success: false,
-          error: "Не удалось проверить пользователя",
+          error: "Пользователь не найден. Откройте приложение заново.",
         },
-        { status: 500 }
+        { status: 404 }
       );
     }
 
-    if (!userRecord) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Пользователь не найден. Откройте приложение через Telegram.",
-        },
-        { status: 403 }
-      );
-    }
-
-    // Проверяем наличие активной привязки помещения
+    // Проверяем активную привязку помещения
     const { data: membership, error: membershipError } =
       await supabaseAdmin
         .from("unit_members")
         .select("unit_id")
-        .eq("telegram_user_id", userRecord.id)
+        .eq("telegram_user_id", telegramUser.id)
         .eq("status", "active")
         .maybeSingle();
 
-    if (membershipError) {
-      console.error("Ошибка проверки привязки:", membershipError);
-
+    if (membershipError || !membership) {
       return NextResponse.json(
         {
           success: false,
-          error: "Не удалось проверить привязку помещения",
-        },
-        { status: 500 }
-      );
-    }
-
-    if (!membership) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            "Чтобы бронировать беседку, сначала привяжитесь к квартире или апартаменту. Если вы уже отправили заявку, дождитесь её подтверждения.",
-          code: "UNIT_NOT_LINKED",
+          error: "Сначала привяжите помещение в своём профиле.",
         },
         { status: 403 }
       );
     }
 
-    // Создаём бронь через защищённую функцию Supabase.
-    // ID помещения берём только из проверенной привязки в базе.
-    const { data, error } = await supabaseAdmin.rpc(
-      "create_gazebo_booking",
-      {
-        p_telegram_user_id: String(telegramUser.id),
+    // Создаём бронирование через Supabase RPC
+    const { data, error: bookingError } =
+      await supabaseAdmin.rpc("create_gazebo_booking", {
+        p_telegram_user_id: telegramId,
         p_unit_id: membership.unit_id,
         p_booking_date: bookingDate,
         p_start_time: startTime,
         p_duration_hours: durationHours,
-      }
-    );
+      });
 
-    if (error) {
-      console.error("Ошибка создания брони:", error);
+    if (bookingError) {
+      console.error("Ошибка создания бронирования:", bookingError);
 
       return NextResponse.json(
         {
           success: false,
           error:
+            bookingError.message ||
             "Не удалось создать бронирование. Проверьте выбранное время и ограничения.",
         },
         { status: 400 }
@@ -199,7 +266,7 @@ export async function POST(request: Request) {
       booking: data,
     });
   } catch (error) {
-    console.error("Ошибка создания бронирования:", error);
+    console.error("Ошибка POST /api/bookings:", error);
 
     return NextResponse.json(
       {

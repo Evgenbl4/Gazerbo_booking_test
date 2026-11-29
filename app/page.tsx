@@ -21,6 +21,8 @@ type Booking = {
   start_time: string;
   end_time: string;
   gazebo_number: number;
+  unit_type?: "flat" | "apartment" | null;
+  unit_number?: number | null;
 };
 
 type Membership = {
@@ -84,9 +86,21 @@ function isGazeboFree(
   });
 }
 
+function getBookingLabel(booking: Booking) {
+  if (booking.unit_type === "flat" && booking.unit_number) {
+    return `Кв ${booking.unit_number}`;
+  }
+
+  if (booking.unit_type === "apartment" && booking.unit_number) {
+    return `Ап ${booking.unit_number}`;
+  }
+
+  return "Занято";
+}
+
 export default function Home() {
   const todayKey = dateKey(new Date());
-  const lastDate = addDays(todayKey, 13);
+  const lastDate = addDays(todayKey, 14);
 
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [selectedStart, setSelectedStart] = useState<number | null>(null);
@@ -96,6 +110,7 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [bookingSubmitting, setBookingSubmitting] = useState(false);
 
   const [initData, setInitData] = useState("");
   const [telegramReady, setTelegramReady] = useState(false);
@@ -109,6 +124,20 @@ export default function Home() {
   const [unitNumber, setUnitNumber] = useState("");
 
   // Загрузка занятости беседок
+  async function refreshBookings() {
+    const response = await fetch(
+      `/api/bookings?from=${todayKey}&to=${lastDate}`
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(result.error || "Не удалось загрузить бронирования");
+    }
+
+    setBookings(result.bookings ?? []);
+  }
+
   useEffect(() => {
     let cancelled = false;
 
@@ -338,15 +367,88 @@ export default function Home() {
     );
   }
 
-  function confirmBooking() {
-    if (selectedStart === null) return;
+  // Поиск бронирования, которое занимает конкретный час
+  function getHourBooking(hour: number) {
+    return bookings.find((booking) => {
+      if (booking.booking_date !== selectedDate) {
+        return false;
+      }
 
-    setMessage(
-      "Время свободно. Создание бронирования подключим следующим этапом."
-    );
+      const start = hourFromTime(booking.start_time);
+      const end = hourFromTime(booking.end_time);
+
+      return hour >= start && hour < end;
+    });
   }
 
-  const dates = Array.from({ length: 14 }, (_, index) =>
+  // Создание бронирования
+  async function confirmBooking() {
+    if (selectedStart === null || !initData || bookingSubmitting) {
+      return;
+    }
+
+    if (!isDurationAvailable(duration)) {
+      setMessage("Это время уже занято. Выберите другое.");
+      return;
+    }
+
+    setBookingSubmitting(true);
+    setMessage("");
+
+    try {
+      const response = await fetch("/api/bookings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          bookingDate: selectedDate,
+          startTime: `${String(selectedStart).padStart(2, "0")}:00`,
+          durationHours: duration,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось создать бронирование."
+        );
+      }
+
+      const gazeboNumber = result.booking?.gazebo_number;
+
+      setMessage(
+        gazeboNumber
+          ? `Бронирование успешно создано! Вам назначена беседка №${gazeboNumber}.`
+          : "Бронирование успешно создано!"
+      );
+
+      setSelectedStart(null);
+      setDuration(1);
+
+      await refreshBookings();
+    } catch (error) {
+      console.error("Ошибка создания бронирования:", error);
+
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось создать бронирование."
+      );
+
+      try {
+        await refreshBookings();
+      } catch (refreshError) {
+        console.error("Ошибка обновления календаря:", refreshError);
+      }
+    } finally {
+      setBookingSubmitting(false);
+    }
+  }
+
+  const dates = Array.from({ length: 15 }, (_, index) =>
     addDays(todayKey, index)
   );
 
@@ -387,7 +489,8 @@ export default function Home() {
 
           {!telegramChecking && !telegramReady && (
             <div className="mb-5 rounded-xl bg-amber-100 p-4 text-sm font-medium text-amber-900">
-              Не удалось подключиться к Telegram. Закройте приложение и откройте его снова через бота.
+              Не удалось подключиться к Telegram. Закройте приложение и
+              откройте его снова через бота.
             </div>
           )}
 
@@ -407,7 +510,8 @@ export default function Home() {
                 </h2>
 
                 <p className="mt-2 text-sm text-red-900">
-                  Бронирование временно недоступно. Попробуйте обновить страницу.
+                  Бронирование временно недоступно. Попробуйте обновить
+                  страницу.
                 </p>
 
                 <button
@@ -433,7 +537,8 @@ export default function Home() {
                 </h2>
 
                 <p className="mt-3 text-center text-sm font-medium text-amber-950">
-                  Чтобы бронировать беседку, необходимо указать квартиру или апартамент, в котором вы проживаете.
+                  Чтобы бронировать беседку, необходимо указать квартиру
+                  или апартамент, в котором вы проживаете.
                 </p>
 
                 <label className="mt-5 block text-sm font-bold text-slate-900">
@@ -602,6 +707,7 @@ export default function Home() {
                       ).map((hour) => {
                         const active = selectedStart === hour;
                         const available = isHourAvailable(hour);
+                        const booking = getHourBooking(hour);
 
                         return (
                           <button
@@ -615,7 +721,7 @@ export default function Home() {
                             }}
                             className={`rounded-xl border py-3 font-semibold ${
                               !available
-                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                ? "cursor-not-allowed border-slate-300 bg-slate-200 text-slate-600"
                                 : active
                                   ? "border-green-800 bg-green-800 text-white"
                                   : "border-green-300 bg-green-50 text-green-900"
@@ -625,7 +731,7 @@ export default function Home() {
 
                             {!available && (
                               <span className="block text-xs font-normal">
-                                Занято
+                                {booking ? getBookingLabel(booking) : "Занято"}
                               </span>
                             )}
                           </button>
@@ -634,9 +740,17 @@ export default function Home() {
                     </div>
                   )}
 
-                  <p className="mt-3 text-xs text-slate-700">
-                    Серые часы заняты обеими беседками.
-                  </p>
+                  <div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-700">
+                    <span className="flex items-center gap-1">
+                      <span className="h-3 w-3 rounded bg-green-200" />
+                      Свободно
+                    </span>
+
+                    <span className="flex items-center gap-1">
+                      <span className="h-3 w-3 rounded bg-slate-300" />
+                      Занято
+                    </span>
+                  </div>
                 </div>
 
                 {selectedStart !== null && !loading && !error && (
@@ -689,10 +803,15 @@ export default function Home() {
                     <button
                       type="button"
                       onClick={confirmBooking}
-                      disabled={!isDurationAvailable(duration)}
+                      disabled={
+                        !isDurationAvailable(duration) ||
+                        bookingSubmitting
+                      }
                       className="mt-4 w-full rounded-xl bg-green-800 py-4 font-bold text-white disabled:bg-slate-400"
                     >
-                      Продолжить
+                      {bookingSubmitting
+                        ? "Создаём бронирование..."
+                        : "Забронировать"}
                     </button>
                   </section>
                 )}
