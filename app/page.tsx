@@ -101,14 +101,9 @@ export default function Home() {
   const [telegramReady, setTelegramReady] = useState(false);
   const [telegramChecking, setTelegramChecking] = useState(true);
 
-  const [unitType, setUnitType] = useState("flat");
-  const [unitNumber, setUnitNumber] = useState("1");
-  const [unitLoading, setUnitLoading] = useState(false);
-  const [unitMessage, setUnitMessage] = useState("");
-  const [unitStatus, setUnitStatus] = useState("");
-
   const [membership, setMembership] = useState<Membership | null>(null);
   const [membershipLoading, setMembershipLoading] = useState(false);
+  const [membershipError, setMembershipError] = useState(false);
 
   // Загрузка занятости беседок
   useEffect(() => {
@@ -169,15 +164,12 @@ export default function Home() {
       const data = telegram?.initData;
 
       if (!telegram || !data) {
-        attempts += 1;
+        attempts++;
 
         if (attempts < 50 && !cancelled) {
           timer = setTimeout(registerTelegramUser, 200);
         } else if (!cancelled) {
           setTelegramChecking(false);
-          console.error(
-            "Telegram WebApp не передал initData после ожидания."
-          );
         }
 
         return;
@@ -187,7 +179,6 @@ export default function Home() {
 
       telegram.ready();
       telegram.expand();
-
       setInitData(data);
 
       try {
@@ -202,26 +193,22 @@ export default function Home() {
         const result = await response.json();
 
         if (!response.ok || !result.success) {
-          console.error("Ошибка регистрации Telegram:", result.error);
-
-          if (!cancelled) {
-            setTelegramReady(false);
-            setTelegramChecking(false);
-          }
-
-          return;
+          throw new Error(
+            result.error || "Ошибка регистрации Telegram"
+          );
         }
 
         if (!cancelled) {
           setTelegramReady(true);
-          setTelegramChecking(false);
-          console.log("Пользователь Telegram зарегистрирован");
         }
       } catch (error) {
-        console.error("Ошибка связи с сервером:", error);
+        console.error("Ошибка регистрации Telegram:", error);
 
         if (!cancelled) {
           setTelegramReady(false);
+        }
+      } finally {
+        if (!cancelled) {
           setTelegramChecking(false);
         }
       }
@@ -231,18 +218,16 @@ export default function Home() {
 
     return () => {
       cancelled = true;
-
-      if (timer) {
-        clearTimeout(timer);
-      }
+      if (timer) clearTimeout(timer);
     };
   }, []);
 
-  // Загрузка информации о привязке помещения
+  // Проверка привязки помещения
   async function loadMembership(data = initData) {
     if (!data) return;
 
     setMembershipLoading(true);
+    setMembershipError(false);
 
     try {
       const response = await fetch(
@@ -253,19 +238,14 @@ export default function Home() {
 
       if (!response.ok || !result.success) {
         throw new Error(
-          result.error || "Не удалось проверить привязку помещения"
+          result.error || "Не удалось проверить привязку"
         );
       }
 
       setMembership(result.membership ?? null);
     } catch (error) {
-      console.error("Ошибка загрузки привязки:", error);
-
-      setUnitMessage(
-        error instanceof Error
-          ? error.message
-          : "Не удалось проверить привязку помещения"
-      );
+      console.error("Ошибка проверки привязки:", error);
+      setMembershipError(true);
     } finally {
       setMembershipLoading(false);
     }
@@ -277,71 +257,7 @@ export default function Home() {
     }
   }, [telegramReady, initData]);
 
-  // Привязка помещения
-  async function connectUnit() {
-    if (!initData || !telegramReady) {
-      setUnitMessage(
-        "Не удалось подключиться к Telegram. Попробуйте открыть приложение заново."
-      );
-      return;
-    }
-
-    const number = Number(unitNumber);
-    const maxNumber = unitType === "flat" ? 136 : 56;
-
-    if (
-      !Number.isInteger(number) ||
-      number < 1 ||
-      number > maxNumber
-    ) {
-      setUnitMessage(`Введите номер от 1 до ${maxNumber}.`);
-      return;
-    }
-
-    setUnitLoading(true);
-    setUnitMessage("");
-    setUnitStatus("");
-
-    try {
-      const response = await fetch("/api/unit", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          initData,
-          unitType,
-          unitNumber: number,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error || "Не удалось привязать помещение"
-        );
-      }
-
-      setUnitStatus(result.status ?? "");
-      setUnitMessage(result.message ?? "Заявка обработана.");
-
-      await loadMembership();
-    } catch (error) {
-      setUnitMessage(
-        error instanceof Error
-          ? error.message
-          : "Произошла ошибка. Попробуйте ещё раз."
-      );
-    } finally {
-      setUnitLoading(false);
-    }
-  }
-
-  const dates = Array.from({ length: 14 }, (_, index) =>
-    addDays(todayKey, index)
-  );
-
+  // Проверка свободного времени
   function isHourAvailable(hour: number) {
     return (
       isGazeboFree(1, selectedDate, hour, 1, bookings) ||
@@ -365,6 +281,10 @@ export default function Home() {
       "Время свободно. Создание бронирования подключим следующим этапом."
     );
   }
+
+  const dates = Array.from({ length: 14 }, (_, index) =>
+    addDays(todayKey, index)
+  );
 
   const unitName =
     membership?.unitType === "flat" ? "квартире" : "апартаменте";
@@ -392,316 +312,289 @@ export default function Home() {
             👤 Мой профиль
           </a>
 
-          {/* Информация о привязке помещения */}
-          {telegramReady && (
-            <section className="mb-5">
-              {membershipLoading && (
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-                  Проверяем привязку помещения...
-                </div>
-              )}
-
-              {!membershipLoading &&
-                membership?.status === "active" && (
-                  <div className="rounded-2xl border border-green-200 bg-green-50 p-4">
-                    <div className="text-2xl">🏠</div>
-
-                    <h2 className="mt-2 font-bold text-green-900">
-                      Вы закреплены за {unitName} №
-                      {membership.unitNumber}
-                    </h2>
-
-                    <p className="mt-1 text-sm text-green-800">
-                      Ваш аккаунт привязан к помещению.
-                      Управлять привязкой можно в профиле.
-                    </p>
-                  </div>
-                )}
-
-              {!membershipLoading &&
-                membership?.status === "pending" && (
-                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                    <h2 className="font-bold text-amber-900">
-                      Заявка ожидает подтверждения
-                    </h2>
-
-                    <p className="mt-1 text-sm text-amber-800">
-                      Вы подали заявку на привязку к{" "}
-                      {membership.unitType === "flat"
-                        ? "квартире"
-                        : "апартаменту"}{" "}
-                      №{membership.unitNumber}.
-                    </p>
-                  </div>
-                )}
-
-              {!membershipLoading && !membership && (
-                <section className="rounded-2xl border border-green-200 bg-green-50 p-4">
-                  <h2 className="text-lg font-bold text-green-900">
-                    Привязка помещения
-                  </h2>
-
-                  <p className="mt-1 text-sm text-green-800">
-                    Укажите квартиру или апартамент, к которому относится ваш аккаунт.
-                  </p>
-
-                  <label className="mt-4 block text-sm font-semibold text-slate-700">
-                    Тип помещения
-                  </label>
-
-                  <select
-                    value={unitType}
-                    onChange={(event) => {
-                      setUnitType(event.target.value);
-                      setUnitNumber("1");
-                      setUnitMessage("");
-                      setUnitStatus("");
-                    }}
-                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-800"
-                  >
-                    <option value="flat">Квартира</option>
-                    <option value="apartment">Апартамент</option>
-                  </select>
-
-                  <label className="mt-4 block text-sm font-semibold text-slate-700">
-                    Номер помещения
-                  </label>
-
-                  <input
-                    type="number"
-                    min="1"
-                    max={unitType === "flat" ? 136 : 56}
-                    value={unitNumber}
-                    onChange={(event) => {
-                      setUnitNumber(event.target.value);
-                      setUnitMessage("");
-                      setUnitStatus("");
-                    }}
-                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-800"
-                    placeholder="Введите номер"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={connectUnit}
-                    disabled={!telegramReady || unitLoading}
-                    className="mt-4 w-full rounded-xl bg-green-700 py-3 font-bold text-white disabled:bg-slate-300"
-                  >
-                    {unitLoading
-                      ? "Отправляем..."
-                      : "Привязать помещение"}
-                  </button>
-
-                  {unitMessage && (
-                    <div className="mt-3 rounded-xl bg-white p-3 text-sm text-slate-700">
-                      {unitMessage}
-
-                      {unitStatus === "pending" && (
-                        <p className="mt-1 font-semibold text-amber-700">
-                          Ожидается подтверждение.
-                        </p>
-                      )}
-
-                      {unitStatus === "active" && (
-                        <p className="mt-1 font-semibold text-green-700">
-                          Помещение привязано.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </section>
-              )}
-            </section>
-          )}
-
+          {/* Проверка подключения Telegram */}
           {telegramChecking && (
-            <p className="mb-5 rounded-xl bg-blue-50 p-3 text-sm text-blue-800">
+            <div className="mb-5 rounded-xl bg-blue-50 p-4 text-sm text-blue-800">
               Подключаемся к Telegram...
-            </p>
-          )}
-
-          {!telegramReady && !telegramChecking && (
-            <p className="mb-5 rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
-              Не удалось получить данные Telegram. Закройте приложение и откройте его снова через кнопку бота.
-            </p>
-          )}
-
-          <div className="my-6 border-t border-slate-200" />
-
-          <h2 className="mb-3 text-lg font-bold text-slate-800">
-            Выберите дату
-          </h2>
-
-          <div className="grid grid-cols-7 gap-1">
-            {dates.map((key) => {
-              const active = selectedDate === key;
-              const date = dateFromKey(key);
-
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setSelectedDate(key);
-                    setSelectedStart(null);
-                    setMessage("");
-                  }}
-                  className={`rounded-xl py-3 text-center ${
-                    active
-                      ? "bg-green-700 text-white"
-                      : "bg-slate-100 text-slate-700"
-                  }`}
-                >
-                  <span className="block text-xs">
-                    {days[date.getUTCDay()]}
-                  </span>
-
-                  <span className="mt-1 block text-lg font-bold">
-                    {date.getUTCDate()}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="mt-7">
-            <h2 className="text-lg font-bold text-slate-800">
-              Свободное время
-            </h2>
-
-            <p className="mt-1 text-sm text-slate-500">
-              Выберите время начала бронирования
-            </p>
-
-            {loading && (
-              <p className="mt-3 text-sm text-slate-500">
-                Загружаем занятость беседок...
-              </p>
-            )}
-
-            {error && (
-              <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">
-                {error}
-              </p>
-            )}
-
-            {!loading && !error && (
-              <div className="mt-4 grid grid-cols-3 gap-2">
-                {Array.from(
-                  { length: 13 },
-                  (_, index) => index + 10
-                ).map((hour) => {
-                  const active = selectedStart === hour;
-                  const available = isHourAvailable(hour);
-
-                  return (
-                    <button
-                      key={hour}
-                      type="button"
-                      disabled={!available}
-                      onClick={() => {
-                        setSelectedStart(hour);
-                        setDuration(1);
-                        setMessage("");
-                      }}
-                      className={`rounded-xl border py-3 font-semibold ${
-                        !available
-                          ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
-                          : active
-                            ? "border-green-700 bg-green-700 text-white"
-                            : "border-green-200 bg-green-50 text-green-800"
-                      }`}
-                    >
-                      {String(hour).padStart(2, "0")}:00
-
-                      {!available && (
-                        <span className="block text-xs font-normal">
-                          Занято
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <p className="mt-3 text-xs text-slate-500">
-              Серые часы заняты обеими беседками.
-            </p>
-          </div>
-
-          {selectedStart !== null && !loading && !error && (
-            <section className="mt-7 rounded-2xl bg-slate-50 p-4">
-              <h2 className="text-lg font-bold text-slate-800">
-                Продолжительность
-              </h2>
-
-              <div className="mt-3 grid grid-cols-3 gap-2">
-                {Array.from(
-                  { length: Math.min(6, 23 - selectedStart) },
-                  (_, index) => index + 1
-                ).map((hours) => {
-                  const available = isDurationAvailable(hours);
-
-                  return (
-                    <button
-                      key={hours}
-                      type="button"
-                      disabled={!available}
-                      onClick={() => {
-                        setDuration(hours);
-                        setMessage("");
-                      }}
-                      className={`rounded-xl border py-3 font-semibold ${
-                        !available
-                          ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
-                          : duration === hours
-                            ? "border-green-700 bg-green-700 text-white"
-                            : "border-slate-300 bg-white text-slate-700"
-                      }`}
-                    >
-                      {hours} ч.
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-4 rounded-xl bg-white p-3 text-center">
-                <p className="text-sm text-slate-500">
-                  Ваше время
-                </p>
-
-                <p className="mt-1 text-xl font-bold text-green-800">
-                  {selectedStart}:00 — {selectedStart + duration}:00
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={confirmBooking}
-                disabled={!isDurationAvailable(duration)}
-                className="mt-4 w-full rounded-xl bg-green-700 py-4 font-bold text-white disabled:bg-slate-300"
-              >
-                Продолжить
-              </button>
-            </section>
-          )}
-
-          {message && (
-            <div className="mt-4 rounded-xl bg-blue-50 p-4 text-sm text-blue-800">
-              {message}
             </div>
           )}
 
-          <div className="mt-6 rounded-xl bg-green-50 p-4 text-center">
-            <p className="font-semibold text-green-800">
-              Бесплатное бронирование
-            </p>
+          {!telegramChecking && !telegramReady && (
+            <div className="mb-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">
+              Не удалось подключиться к Telegram. Закройте приложение и откройте его снова через бота.
+            </div>
+          )}
 
-            <p className="mt-1 text-sm text-green-700">
-              Ежедневно с 10:00 до 23:00
-            </p>
-          </div>
+          {/* Проверка привязки помещения */}
+          {telegramReady && membershipLoading && (
+            <div className="mb-5 rounded-xl bg-blue-50 p-4 text-sm text-blue-800">
+              Проверяем привязку помещения...
+            </div>
+          )}
+
+          {telegramReady &&
+            !membershipLoading &&
+            membershipError && (
+              <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4">
+                <h2 className="font-bold text-red-900">
+                  Не удалось проверить привязку
+                </h2>
+
+                <p className="mt-2 text-sm text-red-800">
+                  Бронирование временно недоступно. Попробуйте обновить страницу.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => loadMembership()}
+                  className="mt-4 w-full rounded-xl bg-red-700 py-3 font-bold text-white"
+                >
+                  Проверить снова
+                </button>
+              </div>
+            )}
+
+          {/* Пользователь не привязан */}
+          {telegramReady &&
+            !membershipLoading &&
+            !membershipError &&
+            !membership && (
+              <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+                <div className="text-center text-4xl">🏠</div>
+
+                <h2 className="mt-3 text-center text-lg font-bold text-amber-900">
+                  Сначала привяжите помещение
+                </h2>
+
+                <p className="mt-3 text-center text-sm text-amber-800">
+                  Чтобы бронировать беседку, необходимо указать квартиру или апартамент, в котором вы проживаете.
+                </p>
+
+                <a
+                  href="/profile"
+                  className="mt-5 block w-full rounded-xl bg-green-700 py-3 text-center font-bold text-white"
+                >
+                  Привязать квартиру или апартамент
+                </a>
+              </div>
+            )}
+
+          {/* Заявка ожидает подтверждения */}
+          {telegramReady &&
+            !membershipLoading &&
+            !membershipError &&
+            membership?.status === "pending" && (
+              <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+                <div className="text-center text-4xl">⏳</div>
+
+                <h2 className="mt-3 text-center text-lg font-bold text-amber-900">
+                  Ожидается подтверждение
+                </h2>
+
+                <p className="mt-3 text-center text-sm text-amber-800">
+                  Ваша заявка на привязку помещения ещё не подтверждена.
+                  Бронирование станет доступно после подтверждения.
+                </p>
+
+                <a
+                  href="/profile"
+                  className="mt-5 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
+                >
+                  Мой профиль
+                </a>
+              </div>
+            )}
+
+          {/* Активная привязка */}
+          {telegramReady &&
+            !membershipLoading &&
+            !membershipError &&
+            membership?.status === "active" && (
+              <>
+                <div className="mb-5 rounded-2xl border border-green-200 bg-green-50 p-4">
+                  <p className="font-bold text-green-900">
+                    🏠 Вы закреплены за {unitName} №
+                    {membership.unitNumber}
+                  </p>
+                </div>
+
+                <h2 className="mb-3 text-lg font-bold text-slate-800">
+                  Выберите дату
+                </h2>
+
+                <div className="grid grid-cols-7 gap-1">
+                  {dates.map((key) => {
+                    const active = selectedDate === key;
+                    const date = dateFromKey(key);
+
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          setSelectedDate(key);
+                          setSelectedStart(null);
+                          setMessage("");
+                        }}
+                        className={`rounded-xl py-3 text-center ${
+                          active
+                            ? "bg-green-700 text-white"
+                            : "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        <span className="block text-xs">
+                          {days[date.getUTCDay()]}
+                        </span>
+
+                        <span className="mt-1 block text-lg font-bold">
+                          {date.getUTCDate()}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-7">
+                  <h2 className="text-lg font-bold text-slate-800">
+                    Свободное время
+                  </h2>
+
+                  <p className="mt-1 text-sm text-slate-500">
+                    Выберите время начала бронирования
+                  </p>
+
+                  {loading && (
+                    <p className="mt-3 text-sm text-slate-500">
+                      Загружаем занятость беседок...
+                    </p>
+                  )}
+
+                  {error && (
+                    <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+                      {error}
+                    </p>
+                  )}
+
+                  {!loading && !error && (
+                    <div className="mt-4 grid grid-cols-3 gap-2">
+                      {Array.from(
+                        { length: 13 },
+                        (_, index) => index + 10
+                      ).map((hour) => {
+                        const active = selectedStart === hour;
+                        const available = isHourAvailable(hour);
+
+                        return (
+                          <button
+                            key={hour}
+                            type="button"
+                            disabled={!available}
+                            onClick={() => {
+                              setSelectedStart(hour);
+                              setDuration(1);
+                              setMessage("");
+                            }}
+                            className={`rounded-xl border py-3 font-semibold ${
+                              !available
+                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                : active
+                                  ? "border-green-700 bg-green-700 text-white"
+                                  : "border-green-200 bg-green-50 text-green-800"
+                            }`}
+                          >
+                            {String(hour).padStart(2, "0")}:00
+
+                            {!available && (
+                              <span className="block text-xs font-normal">
+                                Занято
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <p className="mt-3 text-xs text-slate-500">
+                    Серые часы заняты обеими беседками.
+                  </p>
+                </div>
+
+                {selectedStart !== null && !loading && !error && (
+                  <section className="mt-7 rounded-2xl bg-slate-50 p-4">
+                    <h2 className="text-lg font-bold text-slate-800">
+                      Продолжительность
+                    </h2>
+
+                    <div className="mt-3 grid grid-cols-3 gap-2">
+                      {Array.from(
+                        { length: Math.min(6, 23 - selectedStart) },
+                        (_, index) => index + 1
+                      ).map((hours) => {
+                        const available = isDurationAvailable(hours);
+
+                        return (
+                          <button
+                            key={hours}
+                            type="button"
+                            disabled={!available}
+                            onClick={() => {
+                              setDuration(hours);
+                              setMessage("");
+                            }}
+                            className={`rounded-xl border py-3 font-semibold ${
+                              !available
+                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                                : duration === hours
+                                  ? "border-green-700 bg-green-700 text-white"
+                                  : "border-slate-300 bg-white text-slate-700"
+                            }`}
+                          >
+                            {hours} ч.
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-4 rounded-xl bg-white p-3 text-center">
+                      <p className="text-sm text-slate-500">
+                        Ваше время
+                      </p>
+
+                      <p className="mt-1 text-xl font-bold text-green-800">
+                        {String(selectedStart).padStart(2, "0")}:00 —{" "}
+                        {String(selectedStart + duration).padStart(2, "0")}:00
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={confirmBooking}
+                      disabled={!isDurationAvailable(duration)}
+                      className="mt-4 w-full rounded-xl bg-green-700 py-4 font-bold text-white disabled:bg-slate-300"
+                    >
+                      Продолжить
+                    </button>
+                  </section>
+                )}
+
+                {message && (
+                  <div className="mt-4 rounded-xl bg-blue-50 p-4 text-sm text-blue-800">
+                    {message}
+                  </div>
+                )}
+
+                <div className="mt-6 rounded-xl bg-green-50 p-4 text-center">
+                  <p className="font-semibold text-green-800">
+                    Бесплатное бронирование
+                  </p>
+
+                  <p className="mt-1 text-sm text-green-700">
+                    Ежедневно с 10:00 до 23:00
+                  </p>
+                </div>
+              </>
+            )}
         </div>
       </div>
     </main>
