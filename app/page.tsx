@@ -17,6 +17,7 @@ declare global {
 const days = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 
 type Booking = {
+  id: number;
   booking_date: string;
   start_time: string;
   end_time: string;
@@ -87,11 +88,19 @@ function isGazeboFree(
 }
 
 function getBookingLabel(booking: Booking) {
-  if (booking.unit_type === "flat" && booking.unit_number) {
+  if (
+    booking.unit_type === "flat" &&
+    booking.unit_number !== null &&
+    booking.unit_number !== undefined
+  ) {
     return `Кв. ${booking.unit_number}`;
   }
 
-  if (booking.unit_type === "apartment" && booking.unit_number) {
+  if (
+    booking.unit_type === "apartment" &&
+    booking.unit_number !== null &&
+    booking.unit_number !== undefined
+  ) {
     return `Ап. ${booking.unit_number}`;
   }
 
@@ -112,6 +121,10 @@ export default function Home() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
+
+  const [cancellingBookingId, setCancellingBookingId] = useState<number | null>(
+    null
+  );
 
   const [initData, setInitData] = useState("");
   const [telegramReady, setTelegramReady] = useState(false);
@@ -347,6 +360,89 @@ export default function Home() {
       );
     } finally {
       setMembershipLoading(false);
+    }
+  }
+
+  // Проверка, принадлежит ли бронь текущему помещению
+  function isMyBooking(booking: Booking) {
+    if (!membership || membership.status !== "active") {
+      return false;
+    }
+
+    return (
+      booking.unit_type === membership.unitType &&
+      booking.unit_number === membership.unitNumber
+    );
+  }
+
+  // Отмена бронирования
+  async function cancelBooking(booking: Booking) {
+    if (!initData || !isMyBooking(booking)) {
+      setMessage("Вы можете отменить только бронирование своего помещения.");
+      return;
+    }
+
+    if (cancellingBookingId !== null) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Отменить бронирование беседки №${booking.gazebo_number} на ${booking.booking_date} с ${booking.start_time.slice(
+        0,
+        5
+      )} до ${booking.end_time.slice(0, 5)}?`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setCancellingBookingId(booking.id);
+    setMessage("");
+
+    try {
+      const response = await fetch("/api/bookings/cancel", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          bookingId: booking.id,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось отменить бронирование."
+        );
+      }
+
+      setSelectedStart(null);
+      setSelectedGazebo(null);
+      setDuration(1);
+
+      setMessage("Бронирование успешно отменено.");
+
+      await refreshBookings();
+    } catch (error) {
+      console.error("Ошибка отмены бронирования:", error);
+
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось отменить бронирование."
+      );
+
+      try {
+        await refreshBookings();
+      } catch (refreshError) {
+        console.error("Ошибка обновления календаря:", refreshError);
+      }
+    } finally {
+      setCancellingBookingId(null);
     }
   }
 
@@ -729,27 +825,52 @@ export default function Home() {
                               );
 
                               const available = !booking;
+                              const myBooking =
+                                booking !== undefined &&
+                                booking !== null &&
+                                isMyBooking(booking);
+
                               const active =
                                 selectedStart === hour &&
                                 selectedGazebo === gazeboNumber;
+
+                              const isCancelling =
+                                booking !== undefined &&
+                                booking !== null &&
+                                cancellingBookingId === booking.id;
 
                               return (
                                 <button
                                   key={gazeboNumber}
                                   type="button"
-                                  disabled={!available}
+                                  disabled={
+                                    (!available && !myBooking) ||
+                                    isCancelling ||
+                                    cancellingBookingId !== null
+                                  }
                                   onClick={() => {
+                                    if (booking && myBooking) {
+                                      cancelBooking(booking);
+                                      return;
+                                    }
+
+                                    if (!available) {
+                                      return;
+                                    }
+
                                     setSelectedStart(hour);
                                     setSelectedGazebo(gazeboNumber);
                                     setDuration(1);
                                     setMessage("");
                                   }}
                                   className={`min-h-16 rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
-                                    !available
+                                    booking && !myBooking
                                       ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
-                                      : active
-                                        ? "border-green-800 bg-green-800 text-white"
-                                        : "border-green-300 bg-green-50 text-green-900"
+                                      : myBooking
+                                        ? "border-red-300 bg-red-50 text-red-800"
+                                        : active
+                                          ? "border-green-800 bg-green-800 text-white"
+                                          : "border-green-300 bg-green-50 text-green-900"
                                   }`}
                                 >
                                   <span className="block">
@@ -757,11 +878,15 @@ export default function Home() {
                                   </span>
 
                                   <span className="mt-1 block text-xs font-normal">
-                                    {booking
-                                      ? getBookingLabel(booking)
-                                      : active
-                                        ? "Выбрана"
-                                        : "Свободна"}
+                                    {isCancelling
+                                      ? "Отменяем..."
+                                      : booking
+                                        ? myBooking
+                                          ? `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
+                                          : getBookingLabel(booking)
+                                        : active
+                                          ? "Выбрана"
+                                          : "Свободна"}
                                   </span>
                                 </button>
                               );
@@ -771,23 +896,28 @@ export default function Home() {
                       ))}
                     </div>
                   )}
+                </div>
 
-                  <div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-700">
-                    <span className="flex items-center gap-1">
-                      <span className="h-3 w-3 rounded bg-green-200" />
-                      Свободно
-                    </span>
+                <div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-700">
+                  <span className="flex items-center gap-1">
+                    <span className="h-3 w-3 rounded bg-green-200" />
+                    Свободно
+                  </span>
 
-                    <span className="flex items-center gap-1">
-                      <span className="h-3 w-3 rounded bg-slate-300" />
-                      Занято
-                    </span>
+                  <span className="flex items-center gap-1">
+                    <span className="h-3 w-3 rounded bg-slate-300" />
+                    Занято
+                  </span>
 
-                    <span className="flex items-center gap-1">
-                      <span className="h-3 w-3 rounded bg-green-800" />
-                      Выбрано
-                    </span>
-                  </div>
+                  <span className="flex items-center gap-1">
+                    <span className="h-3 w-3 rounded bg-red-100" />
+                    Ваша бронь — нажмите для отмены
+                  </span>
+
+                  <span className="flex items-center gap-1">
+                    <span className="h-3 w-3 rounded bg-green-800" />
+                    Выбрано
+                  </span>
                 </div>
 
                 {selectedStart !== null &&

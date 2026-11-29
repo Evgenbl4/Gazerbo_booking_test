@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
       await supabaseAdmin
         .from("bookings")
         .select(
-          "booking_date, start_time, end_time, gazebo_number, unit_id"
+          "id, booking_date, start_time, end_time, gazebo_number, unit_id"
         )
         .eq("status", "active")
         .gte("booking_date", from)
@@ -82,6 +82,7 @@ export async function GET(request: NextRequest) {
       );
 
       return {
+        id: booking.id,
         booking_date: booking.booking_date,
         start_time: booking.start_time,
         end_time: booking.end_time,
