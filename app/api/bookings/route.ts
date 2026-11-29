@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { parse, validate } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
+import { checkTelegramGroupMembership } from "@/app/lib/telegram-group";
 
 // Получение бронирований и закрытий для календаря
 export async function GET(request: NextRequest) {
@@ -243,6 +244,36 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Проверяем членство в общей группе жильцов
+    let isGroupMember: boolean;
+
+    try {
+      isGroupMember = await checkTelegramGroupMembership(
+        telegramData.user.id
+      );
+    } catch (error) {
+      console.error("Ошибка проверки членства в группе:", error);
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не удалось проверить участие в группе. Попробуйте позже.",
+        },
+        { status: 503 }
+      );
+    }
+
+    if (!isGroupMember) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Доступ к бронированию есть только у участников группы жильцов.",
+          code: "GROUP_MEMBERSHIP_REQUIRED",
+        },
+        { status: 403 }
+      );
+    }
+
     const telegramId = String(telegramData.user.id);
 
     // Находим пользователя в базе
@@ -307,7 +338,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Запись в logs теперь выполняется автоматически триггером Supabase
+    // Запись в logs выполняется автоматически триггером Supabase
     return NextResponse.json({
       success: true,
       booking: data,
