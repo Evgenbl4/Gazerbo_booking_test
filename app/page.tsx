@@ -134,6 +134,9 @@ export default function Home() {
   const [membershipLoading, setMembershipLoading] = useState(false);
   const [membershipError, setMembershipError] = useState(false);
 
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminChecking, setAdminChecking] = useState(false);
+
   const [unitType, setUnitType] = useState<"flat" | "apartment">("flat");
   const [unitNumber, setUnitNumber] = useState("");
 
@@ -266,6 +269,55 @@ export default function Home() {
       if (timer) clearTimeout(timer);
     };
   }, []);
+
+  // Проверка прав администратора
+  useEffect(() => {
+    if (!telegramReady || !initData) return;
+
+    let cancelled = false;
+
+    async function checkAdmin() {
+      setAdminChecking(true);
+
+      try {
+        const response = await fetch("/api/admin/check", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ initData }),
+        });
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+          throw new Error(
+            result.error || "Не удалось проверить права администратора."
+          );
+        }
+
+        if (!cancelled) {
+          setIsAdmin(Boolean(result.isAdmin));
+        }
+      } catch (error) {
+        console.error("Ошибка проверки администратора:", error);
+
+        if (!cancelled) {
+          setIsAdmin(false);
+        }
+      } finally {
+        if (!cancelled) {
+          setAdminChecking(false);
+        }
+      }
+    }
+
+    checkAdmin();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [telegramReady, initData]);
 
   // Проверка привязки помещения
   async function loadMembership(data = initData) {
@@ -578,10 +630,25 @@ export default function Home() {
         <div className="p-4">
           <a
             href="/profile"
-            className="mb-5 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
+            className="mb-3 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
           >
             👤 Мой профиль
           </a>
+
+          {telegramReady && isAdmin && (
+            <a
+              href="/admin"
+              className="mb-5 block w-full rounded-xl bg-amber-500 py-3 text-center font-bold text-white active:bg-amber-600"
+            >
+              🛠 Панель администратора
+            </a>
+          )}
+
+          {telegramReady && adminChecking && (
+            <div className="mb-5 text-center text-xs text-slate-500">
+              Проверяем права администратора...
+            </div>
+          )}
 
           {/* Подключение Telegram */}
           {telegramChecking && (
