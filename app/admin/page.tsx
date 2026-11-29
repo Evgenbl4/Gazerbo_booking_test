@@ -431,7 +431,7 @@ export default function AdminPage() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-4 sm:gap-3">
               <div>
                 <label className="mb-1 block text-sm font-semibold text-slate-800">
                   Время начала
