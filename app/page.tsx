@@ -1001,18 +1001,24 @@ export default function Home() {
                                   </span>
 
                                   <span className="mt-1 block text-xs font-medium">
-                                    {isCancelling
-                                      ? "Отменяем..."
-                                      : isBlocked
-                                        ? "Закрыто"
-                                        : booking
-                                          ? myBooking
-                                            ? `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
-                                            : getBookingLabel(booking)
-                                          : active
-                                            ? "Выбрана"
-                                            : "Свободна"}
-                                  </span>
+  {isCancelling
+    ? "Отменяем..."
+    : isBlocked
+      ? "Закрыто"
+      : booking
+        ? myBooking
+          ? `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
+          : getBookingLabel(booking)
+        : active
+          ? "Выбрана"
+          : "Свободна"}
+</span>
+
+{isBlocked && block?.reason && (
+  <span className="mt-1 block text-xs font-normal">
+    {block.reason}
+  </span>
+)}
                                 </button>
                               );
                             })}
