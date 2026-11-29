@@ -82,8 +82,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Получаем информацию о бронировании до отмены
+    const { data: booking, error: bookingLookupError } =
+      await supabaseAdmin
+        .from("bookings")
+        .select(
+          "id, unit_id, gazebo_number, booking_date, start_time, end_time"
+        )
+        .eq("id", parsedBookingId)
+        .eq("status", "active")
+        .maybeSingle();
+
+    if (bookingLookupError || !booking) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Активное бронирование не найдено.",
+        },
+        { status: 404 }
+      );
+    }
+
     // Отменяем бронирование через защищённую функцию Supabase.
-    // Функция сама проверяет, что бронь принадлежит помещению пользователя.
+    // Функция проверяет право пользователя на отмену.
     const { data, error: cancelError } =
       await supabaseAdmin.rpc("cancel_gazebo_booking", {
         p_telegram_user_id: telegramId,
@@ -101,6 +122,36 @@ export async function POST(request: NextRequest) {
             "Не удалось отменить бронирование.",
         },
         { status: 400 }
+      );
+    }
+
+    // Записываем отмену жильца в журнал
+    const { error: logError } = await supabaseAdmin
+      .from("logs")
+      .insert({
+        actor_type: "resident",
+        telegram_user_id: telegramUser.id,
+        unit_id: booking.unit_id,
+        action: "booking_cancelled",
+        booking_id: booking.id,
+        gazebo_number: booking.gazebo_number,
+        booking_date: booking.booking_date,
+        start_time: booking.start_time,
+        end_time: booking.end_time,
+        details: {
+          source: "resident",
+        },
+      });
+
+    if (logError) {
+      console.error(
+        "Ошибка записи отмены бронирования в журнал:",
+        logError
+      );
+    } else {
+      console.log(
+        "Отмена бронирования записана в журнал:",
+        booking.id
       );
     }
 
