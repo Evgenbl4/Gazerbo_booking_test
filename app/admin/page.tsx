@@ -40,14 +40,16 @@ export default function AdminPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [error, setError] = useState("");
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [initData, setInitData] = useState("");
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
 
   useEffect(() => {
     const loadBookings = async () => {
       try {
         const webApp = window.Telegram?.WebApp;
-        const initData = webApp?.initData;
+        const telegramInitData = webApp?.initData;
 
-        if (!initData) {
+        if (!telegramInitData) {
           setError("Откройте панель администратора через Telegram.");
           setLoading(false);
           return;
@@ -56,12 +58,14 @@ export default function AdminPage() {
         webApp.ready();
         webApp.expand();
 
+        setInitData(telegramInitData);
+
         const response = await fetch("/api/admin/bookings", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ initData }),
+          body: JSON.stringify({ initData: telegramInitData }),
         });
 
         const result = await response.json();
@@ -85,6 +89,57 @@ export default function AdminPage() {
     loadBookings();
   }, []);
 
+  const cancelBooking = async (bookingId: number) => {
+    const confirmed = window.confirm(
+      "Вы действительно хотите отменить это бронирование?"
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setError("");
+      setCancellingId(bookingId);
+
+      const response = await fetch("/api/admin/bookings/cancel", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          bookingId,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Не удалось отменить бронирование.");
+      }
+
+      setBookings((previous) =>
+        previous.map((booking) =>
+          booking.id === bookingId
+            ? {
+                ...booking,
+                status: "cancelled",
+                cancelled_at: new Date().toISOString(),
+              }
+            : booking
+        )
+      );
+    } catch (err) {
+      console.error(err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ошибка при отмене бронирования."
+      );
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   const getUnitLabel = (units: Booking["units"]) => {
     const unit = Array.isArray(units) ? units[0] : units;
 
@@ -104,7 +159,9 @@ export default function AdminPage() {
   if (loading) {
     return (
       <main className="min-h-screen bg-slate-100 p-5 text-center">
-        <p className="mt-10 text-slate-600">Загружаем бронирования...</p>
+        <p className="mt-10 text-slate-600">
+          Загружаем бронирования...
+        </p>
       </main>
     );
   }
@@ -113,10 +170,14 @@ export default function AdminPage() {
     return (
       <main className="min-h-screen bg-slate-100 p-5">
         <div className="mx-auto mt-10 max-w-md rounded-2xl bg-white p-6 text-center shadow">
-          <h1 className="mb-3 text-xl font-bold">Доступ запрещён</h1>
+          <h1 className="mb-3 text-xl font-bold">
+            Доступ запрещён
+          </h1>
+
           <p className="text-sm text-red-600">
             {error || "У вас нет прав администратора."}
           </p>
+
           <a href="/" className="mt-5 inline-block text-blue-600">
             Вернуться на главную
           </a>
@@ -133,6 +194,7 @@ export default function AdminPage() {
             <h1 className="text-2xl font-bold text-slate-900">
               Панель администратора
             </h1>
+
             <p className="mt-1 text-sm text-slate-500">
               Всего записей: {bookings.length}
             </p>
@@ -175,25 +237,46 @@ export default function AdminPage() {
                         : "bg-slate-200 text-slate-600"
                     }`}
                   >
-                    {booking.status === "active" ? "Активна" : "Отменена"}
+                    {booking.status === "active"
+                      ? "Активна"
+                      : "Отменена"}
                   </span>
                 </div>
 
                 <div className="space-y-1 text-sm text-slate-600">
                   <p>
-                    <strong>Помещение:</strong> {getUnitLabel(booking.units)}
+                    <strong>Помещение:</strong>{" "}
+                    {getUnitLabel(booking.units)}
                   </p>
+
                   <p>
-                    <strong>Дата:</strong> {formatDate(booking.booking_date)}
+                    <strong>Дата:</strong>{" "}
+                    {formatDate(booking.booking_date)}
                   </p>
+
                   <p>
-                    <strong>Время:</strong> {formatTime(booking.start_time)}–
+                    <strong>Время:</strong>{" "}
+                    {formatTime(booking.start_time)}–
                     {formatTime(booking.end_time)}
                   </p>
+
                   <p>
                     <strong>Номер брони:</strong> {booking.id}
                   </p>
                 </div>
+
+                {booking.status === "active" && (
+                  <button
+                    type="button"
+                    onClick={() => cancelBooking(booking.id)}
+                    disabled={cancellingId !== null}
+                    className="mt-4 w-full rounded-xl bg-red-600 py-3 font-semibold text-white active:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {cancellingId === booking.id
+                      ? "Отменяем..."
+                      : "Отменить бронь"}
+                  </button>
+                )}
               </div>
             ))}
           </div>
