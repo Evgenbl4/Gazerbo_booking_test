@@ -30,7 +30,7 @@ async function checkAdmin(initData: string) {
 
   const { data: admin, error: adminError } = await supabaseAdmin
     .from("admins")
-    .select("id")
+    .select("id, telegram_user_id")
     .eq("telegram_user_id", telegramUser.id)
     .maybeSingle();
 
@@ -181,6 +181,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const blockReason =
+      reason?.trim() || "Временно закрыта администрацией";
+
     const { data: block, error: insertError } = await supabaseAdmin
       .from("gazebo_blocks")
       .insert({
@@ -188,13 +191,35 @@ export async function POST(request: NextRequest) {
         booking_date: bookingDate,
         start_time: startTime,
         end_time: endTime,
-        reason: reason?.trim() || "Временно закрыта администрацией",
+        reason: blockReason,
       })
       .select()
       .single();
 
     if (insertError) {
       throw insertError;
+    }
+
+    // Записываем закрытие беседки в журнал
+    const { error: logError } = await supabaseAdmin
+      .from("logs")
+      .insert({
+        actor_type: "admin",
+        telegram_user_id: admin.telegram_user_id,
+        action: "block_created",
+        block_id: block.id,
+        gazebo_number: block.gazebo_number,
+        booking_date: block.booking_date,
+        start_time: block.start_time,
+        end_time: block.end_time,
+        reason: block.reason,
+        details: {
+          source: "admin_panel",
+        },
+      });
+
+    if (logError) {
+      console.error("Ошибка записи закрытия в журнал:", logError);
     }
 
     return NextResponse.json({
@@ -238,17 +263,20 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const { data: deletedBlocks, error: deleteError } = await supabaseAdmin
+    // Получаем данные закрытия до удаления
+    const { data: block, error: lookupError } = await supabaseAdmin
       .from("gazebo_blocks")
-      .delete()
+      .select(
+        "id, gazebo_number, booking_date, start_time, end_time, reason"
+      )
       .eq("id", Number(blockId))
-      .select("id");
+      .maybeSingle();
 
-    if (deleteError) {
-      throw deleteError;
+    if (lookupError) {
+      throw lookupError;
     }
 
-    if (!deletedBlocks || deletedBlocks.length === 0) {
+    if (!block) {
       return NextResponse.json(
         {
           success: false,
@@ -256,6 +284,38 @@ export async function DELETE(request: NextRequest) {
         },
         { status: 404 }
       );
+    }
+
+    // Удаляем закрытие
+    const { error: deleteError } = await supabaseAdmin
+      .from("gazebo_blocks")
+      .delete()
+      .eq("id", Number(blockId));
+
+    if (deleteError) {
+      throw deleteError;
+    }
+
+    // Записываем снятие закрытия в журнал
+    const { error: logError } = await supabaseAdmin
+      .from("logs")
+      .insert({
+        actor_type: "admin",
+        telegram_user_id: admin.telegram_user_id,
+        action: "block_removed",
+        block_id: block.id,
+        gazebo_number: block.gazebo_number,
+        booking_date: block.booking_date,
+        start_time: block.start_time,
+        end_time: block.end_time,
+        reason: block.reason,
+        details: {
+          source: "admin_panel",
+        },
+      });
+
+    if (logError) {
+      console.error("Ошибка записи снятия закрытия в журнал:", logError);
     }
 
     return NextResponse.json({
