@@ -23,14 +23,6 @@ type Booking = {
   gazebo_number: number;
 };
 
-type UnitRequest = {
-  id: number;
-  unitId: number;
-  unitType: string;
-  unitNumber: number;
-  firstName: string;
-};
-
 type Membership = {
   id: number;
   status: "active" | "pending";
@@ -118,11 +110,6 @@ export default function Home() {
   const [membership, setMembership] = useState<Membership | null>(null);
   const [membershipLoading, setMembershipLoading] = useState(false);
 
-  const [requests, setRequests] = useState<UnitRequest[]>([]);
-  const [requestsLoading, setRequestsLoading] = useState(false);
-  const [requestActionId, setRequestActionId] = useState<number | null>(null);
-  const [requestMessage, setRequestMessage] = useState("");
-
   // Загрузка занятости беседок
   useEffect(() => {
     let cancelled = false;
@@ -209,9 +196,7 @@ export default function Home() {
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            initData: data,
-          }),
+          body: JSON.stringify({ initData: data }),
         });
 
         const result = await response.json();
@@ -286,103 +271,11 @@ export default function Home() {
     }
   }
 
-  // Загрузка заявок на подтверждение
-  async function loadUnitRequests() {
-    if (!initData || !telegramReady) return;
-
-    setRequestsLoading(true);
-
-    try {
-      const response = await fetch(
-        `/api/unit-requests?initData=${encodeURIComponent(initData)}`
-      );
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error || "Не удалось загрузить заявки"
-        );
-      }
-
-      setRequests(result.requests ?? []);
-    } catch (error) {
-      console.error("Ошибка загрузки заявок:", error);
-
-      setRequestMessage(
-        error instanceof Error
-          ? error.message
-          : "Не удалось загрузить заявки"
-      );
-    } finally {
-      setRequestsLoading(false);
-    }
-  }
-
-  // После подключения Telegram загружаем привязку и заявки
   useEffect(() => {
     if (telegramReady && initData) {
       loadMembership(initData);
-      loadUnitRequests();
     }
   }, [telegramReady, initData]);
-
-  // Обработка заявки второго жильца
-  async function handleUnitRequest(
-    requestId: number,
-    action: "approve" | "reject"
-  ) {
-    if (!initData || !telegramReady) {
-      setRequestMessage("Не удалось подключиться к Telegram.");
-      return;
-    }
-
-    const confirmation =
-      action === "approve"
-        ? "Подтвердить второго жильца?"
-        : "Отклонить заявку второго жильца?";
-
-    if (!window.confirm(confirmation)) {
-      return;
-    }
-
-    setRequestActionId(requestId);
-    setRequestMessage("");
-
-    try {
-      const response = await fetch("/api/unit-requests", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          initData,
-          requestId,
-          action,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error || "Не удалось обработать заявку"
-        );
-      }
-
-      setRequestMessage(result.message || "Заявка обработана.");
-
-      await loadUnitRequests();
-    } catch (error) {
-      setRequestMessage(
-        error instanceof Error
-          ? error.message
-          : "Произошла ошибка при обработке заявки"
-      );
-    } finally {
-      setRequestActionId(null);
-    }
-  }
 
   // Привязка помещения
   async function connectUnit() {
@@ -434,7 +327,6 @@ export default function Home() {
       setUnitMessage(result.message ?? "Заявка обработана.");
 
       await loadMembership();
-      await loadUnitRequests();
     } catch (error) {
       setUnitMessage(
         error instanceof Error
@@ -493,7 +385,6 @@ export default function Home() {
         </header>
 
         <div className="p-4">
-          {/* Кнопка перехода в профиль */}
           <a
             href="/profile"
             className="mb-5 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
@@ -633,92 +524,6 @@ export default function Home() {
             <p className="mb-5 rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
               Не удалось получить данные Telegram. Закройте приложение и откройте его снова через кнопку бота.
             </p>
-          )}
-
-          {/* Заявки на привязку */}
-          {telegramReady && (
-            <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-lg font-bold text-amber-900">
-                  Заявки на привязку
-                </h2>
-
-                <button
-                  type="button"
-                  onClick={loadUnitRequests}
-                  disabled={requestsLoading}
-                  className="rounded-lg bg-white px-3 py-2 text-sm font-semibold text-amber-900 disabled:opacity-50"
-                >
-                  Обновить
-                </button>
-              </div>
-
-              <p className="mt-1 text-sm text-amber-800">
-                Здесь отображаются заявки вторых жильцов ваших помещений.
-              </p>
-
-              {requestsLoading && (
-                <p className="mt-3 text-sm text-slate-600">
-                  Загружаем заявки...
-                </p>
-              )}
-
-              {!requestsLoading && requests.length === 0 && (
-                <p className="mt-3 rounded-xl bg-white p-3 text-sm text-slate-600">
-                  Ожидающих заявок пока нет.
-                </p>
-              )}
-
-              {requests.map((request) => (
-                <div
-                  key={request.id}
-                  className="mt-3 rounded-xl bg-white p-3"
-                >
-                  <p className="font-bold text-slate-800">
-                    {request.unitType === "flat"
-                      ? "Квартира"
-                      : "Апартамент"}{" "}
-                    №{request.unitNumber}
-                  </p>
-
-                  <p className="mt-1 text-sm text-slate-600">
-                    Заявитель: {request.firstName}
-                  </p>
-
-                  <div className="mt-3 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleUnitRequest(request.id, "approve")
-                      }
-                      disabled={requestActionId !== null}
-                      className="rounded-xl bg-green-700 py-3 text-sm font-bold text-white disabled:opacity-50"
-                    >
-                      {requestActionId === request.id
-                        ? "Обработка..."
-                        : "Подтвердить"}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleUnitRequest(request.id, "reject")
-                      }
-                      disabled={requestActionId !== null}
-                      className="rounded-xl bg-red-600 py-3 text-sm font-bold text-white disabled:opacity-50"
-                    >
-                      Отклонить
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {requestMessage && (
-                <p className="mt-3 rounded-xl bg-white p-3 text-sm text-slate-700">
-                  {requestMessage}
-                </p>
-              )}
-            </section>
           )}
 
           <div className="my-6 border-t border-slate-200" />

@@ -21,6 +21,15 @@ type Membership = {
   unitNumber: number;
 };
 
+type UnitRequest = {
+  id: number;
+  unitType: "flat" | "apartment";
+  unitNumber: number;
+  requesterName?: string | null;
+  firstName?: string | null;
+  username?: string | null;
+};
+
 export default function ProfilePage() {
   const [initData, setInitData] = useState("");
   const [telegramReady, setTelegramReady] = useState(false);
@@ -33,6 +42,12 @@ export default function ProfilePage() {
   const [unitType, setUnitType] = useState<"flat" | "apartment">("flat");
   const [unitNumber, setUnitNumber] = useState("1");
 
+  const [requests, setRequests] = useState<UnitRequest[]>([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestActionId, setRequestActionId] = useState<number | null>(null);
+  const [requestMessage, setRequestMessage] = useState("");
+
+  // Подключение Telegram
   useEffect(() => {
     let cancelled = false;
     let attempts = 0;
@@ -71,7 +86,9 @@ export default function ProfilePage() {
         const result = await response.json();
 
         if (!response.ok || !result.success) {
-          throw new Error(result.error || "Ошибка подключения Telegram");
+          throw new Error(
+            result.error || "Ошибка подключения Telegram"
+          );
         }
 
         if (!cancelled) {
@@ -98,6 +115,7 @@ export default function ProfilePage() {
     };
   }, []);
 
+  // Загрузка информации о помещении
   async function loadMembership(data = initData) {
     if (!data) return;
 
@@ -112,7 +130,9 @@ export default function ProfilePage() {
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        throw new Error(result.error || "Не удалось проверить помещение");
+        throw new Error(
+          result.error || "Не удалось проверить помещение"
+        );
       }
 
       setMembership(result.membership ?? null);
@@ -127,12 +147,48 @@ export default function ProfilePage() {
     }
   }
 
+  // Загрузка ожидающих заявок
+  async function loadUnitRequests(data = initData) {
+    if (!data) return;
+
+    setRequestsLoading(true);
+
+    try {
+      const response = await fetch(
+        `/api/unit-requests?initData=${encodeURIComponent(data)}`
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось загрузить заявки"
+        );
+      }
+
+      setRequests(result.requests ?? []);
+    } catch (error) {
+      console.error("Ошибка загрузки заявок:", error);
+
+      setRequestMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось загрузить заявки"
+      );
+    } finally {
+      setRequestsLoading(false);
+    }
+  }
+
+  // После подключения Telegram загружаем помещение и заявки
   useEffect(() => {
     if (telegramReady && initData) {
       loadMembership(initData);
+      loadUnitRequests(initData);
     }
   }, [telegramReady, initData]);
 
+  // Привязка помещения
   async function connectUnit() {
     if (!initData) return;
 
@@ -161,7 +217,9 @@ export default function ProfilePage() {
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        throw new Error(result.error || "Не удалось привязать помещение");
+        throw new Error(
+          result.error || "Не удалось привязать помещение"
+        );
       }
 
       setMessage(result.message || "Заявка обработана.");
@@ -178,6 +236,7 @@ export default function ProfilePage() {
     }
   }
 
+  // Отвязка помещения
   async function disconnectUnit() {
     if (!initData) return;
 
@@ -200,7 +259,9 @@ export default function ProfilePage() {
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        throw new Error(result.error || "Не удалось отвязать помещение");
+        throw new Error(
+          result.error || "Не удалось отвязать помещение"
+        );
       }
 
       setMembership(null);
@@ -213,6 +274,62 @@ export default function ProfilePage() {
       );
     } finally {
       setLoading(false);
+    }
+  }
+
+  // Подтверждение или отклонение заявки
+  async function handleUnitRequest(
+    requestId: number,
+    action: "approve" | "reject"
+  ) {
+    if (!initData) return;
+
+    const confirmed = window.confirm(
+      action === "approve"
+        ? "Подтвердить привязку этого пользователя к вашему помещению?"
+        : "Отклонить заявку этого пользователя?"
+    );
+
+    if (!confirmed) return;
+
+    setRequestActionId(requestId);
+    setRequestMessage("");
+
+    try {
+      const response = await fetch("/api/unit-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          initData,
+          requestId,
+          action,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось обработать заявку"
+        );
+      }
+
+      setRequestMessage(
+        result.message ||
+          (action === "approve"
+            ? "Заявка подтверждена."
+            : "Заявка отклонена.")
+      );
+
+      await loadUnitRequests();
+    } catch (error) {
+      setRequestMessage(
+        error instanceof Error
+          ? error.message
+          : "Произошла ошибка при обработке заявки"
+      );
+    } finally {
+      setRequestActionId(null);
     }
   }
 
@@ -279,8 +396,10 @@ export default function ProfilePage() {
 
             <p className="mt-2 text-sm text-amber-800">
               Вы подали заявку на привязку к{" "}
-              {membership.unitType === "flat" ? "квартире" : "апартаменту"} №
-              {membership.unitNumber}.
+              {membership.unitType === "flat"
+                ? "квартире"
+                : "апартаменту"}{" "}
+              №{membership.unitNumber}.
             </p>
 
             <p className="mt-2 text-sm text-amber-800">
@@ -337,6 +456,84 @@ export default function ProfilePage() {
         {message && (
           <p className="mt-4 rounded-xl bg-blue-50 p-3 text-sm text-blue-800">
             {message}
+          </p>
+        )}
+
+        {/* Блок заявок показывается только при наличии заявок */}
+        {telegramReady &&
+          !requestsLoading &&
+          requests.length > 0 && (
+            <section className="mt-6 rounded-2xl border border-blue-200 bg-blue-50 p-4">
+              <h2 className="text-lg font-bold text-blue-900">
+                Заявки на привязку
+              </h2>
+
+              <p className="mt-1 text-sm text-blue-800">
+                Жильцы хотят привязать свои аккаунты к вашему помещению.
+              </p>
+
+              <div className="mt-4 space-y-3">
+                {requests.map((request) => {
+                  const name =
+                    request.requesterName ||
+                    request.firstName ||
+                    (request.username
+                      ? `@${request.username}`
+                      : "Жилец");
+
+                  const requestUnitName =
+                    request.unitType === "flat"
+                      ? "квартира"
+                      : "апартамент";
+
+                  return (
+                    <div
+                      key={request.id}
+                      className="rounded-xl border border-blue-100 bg-white p-3"
+                    >
+                      <p className="font-semibold text-slate-800">
+                        {name}
+                      </p>
+
+                      <p className="mt-1 text-sm text-slate-600">
+                        {requestUnitName} №{request.unitNumber}
+                      </p>
+
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUnitRequest(request.id, "approve")
+                          }
+                          disabled={requestActionId !== null}
+                          className="rounded-xl bg-green-700 py-2 text-sm font-bold text-white disabled:opacity-50"
+                        >
+                          {requestActionId === request.id
+                            ? "Обработка..."
+                            : "Подтвердить"}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUnitRequest(request.id, "reject")
+                          }
+                          disabled={requestActionId !== null}
+                          className="rounded-xl bg-red-600 py-2 text-sm font-bold text-white disabled:opacity-50"
+                        >
+                          Отклонить
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+        {requestMessage && (
+          <p className="mt-4 rounded-xl bg-blue-50 p-3 text-sm text-blue-800">
+            {requestMessage}
           </p>
         )}
 
