@@ -30,6 +30,12 @@ type UnitRequest = {
   createdAt?: string;
 };
 
+type UnitMember = {
+  id: number;
+  firstName: string;
+  createdAt?: string;
+};
+
 export default function ProfilePage() {
   const [initData, setInitData] = useState("");
   const [telegramReady, setTelegramReady] = useState(false);
@@ -46,6 +52,10 @@ export default function ProfilePage() {
 
   const [requests, setRequests] = useState<UnitRequest[]>([]);
   const [requestsLoading, setRequestsLoading] = useState(false);
+
+  const [members, setMembers] = useState<UnitMember[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [deletingMemberId, setDeletingMemberId] = useState<number | null>(null);
 
   const maxNumber = unitType === "flat" ? 136 : 56;
 
@@ -150,12 +160,54 @@ export default function ProfilePage() {
     }
   }
 
+  // Загрузка участников помещения
+  async function loadMembers(data = initData) {
+    if (!data) return;
+
+    setMembersLoading(true);
+
+    try {
+      const response = await fetch(
+        `/api/unit/members?initData=${encodeURIComponent(data)}`
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось загрузить участников"
+        );
+      }
+
+      setMembers(result.members ?? []);
+    } catch (error) {
+      console.error("Ошибка загрузки участников:", error);
+    } finally {
+      setMembersLoading(false);
+    }
+  }
+
   useEffect(() => {
     if (telegramReady && initData) {
       loadMembership(initData);
       loadRequests(initData);
     }
   }, [telegramReady, initData]);
+
+  // Загружаем участников после получения активной привязки
+  useEffect(() => {
+    if (
+      telegramReady &&
+      initData &&
+      !membershipLoading
+    ) {
+      if (membership?.status === "active") {
+        loadMembers(initData);
+      } else {
+        setMembers([]);
+      }
+    }
+  }, [telegramReady, initData, membership, membershipLoading]);
 
   // Привязка помещения
   async function connectUnit() {
@@ -221,7 +273,7 @@ export default function ProfilePage() {
     }
   }
 
-  // Отвязка
+  // Отвязка собственного аккаунта
   async function disconnectUnit() {
     if (!initData) return;
 
@@ -267,6 +319,56 @@ export default function ProfilePage() {
     }
   }
 
+  // Удаление другого участника помещения
+  async function removeMember(member: UnitMember) {
+    if (!initData) return;
+
+    const confirmed = window.confirm(
+      `Вы действительно хотите удалить привязку пользователя "${member.firstName}" к вашему помещению?`
+    );
+
+    if (!confirmed) return;
+
+    setDeletingMemberId(member.id);
+    setMessage("");
+    setError("");
+
+    try {
+      const response = await fetch("/api/unit/members", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          memberId: member.id,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось удалить участника"
+        );
+      }
+
+      setMessage(
+        result.message || "Привязка участника удалена."
+      );
+
+      await loadMembers();
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось удалить участника"
+      );
+    } finally {
+      setDeletingMemberId(null);
+    }
+  }
+
   // Подтверждение или отклонение заявки второго аккаунта
   async function handleRequest(
     requestId: number,
@@ -302,6 +404,7 @@ export default function ProfilePage() {
 
       await loadMembership();
       await loadRequests();
+      await loadMembers();
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -369,6 +472,7 @@ export default function ProfilePage() {
                 onClick={() => {
                   loadMembership();
                   loadRequests();
+                  loadMembers();
                 }}
                 className="mt-3 block w-full rounded-xl bg-red-700 py-3 font-bold text-white"
               >
@@ -382,35 +486,110 @@ export default function ProfilePage() {
             !membershipLoading &&
             !error &&
             membership?.status === "active" && (
-              <section className="rounded-2xl border border-green-300 bg-green-50 p-5">
-                <div className="text-center text-4xl">🏠</div>
+              <>
+                <section className="rounded-2xl border border-green-300 bg-green-50 p-5">
+                  <div className="text-center text-4xl">🏠</div>
 
-                <h2 className="mt-3 text-center text-lg font-bold text-green-950">
-                  Помещение привязано
-                </h2>
+                  <h2 className="mt-3 text-center text-lg font-bold text-green-950">
+                    Помещение привязано
+                  </h2>
 
-                <div className="mt-4 rounded-xl bg-white p-4 text-center">
-                  <p className="text-sm font-medium text-slate-700">
-                    Ваше помещение
+                  <div className="mt-4 rounded-xl bg-white p-4 text-center">
+                    <p className="text-sm font-medium text-slate-700">
+                      Ваше помещение
+                    </p>
+
+                    <p className="mt-2 text-2xl font-bold text-slate-900">
+                      {unitTitle} №{membership.unitNumber}
+                    </p>
+                  </div>
+
+                  <p className="mt-4 text-sm font-medium text-green-950">
+                    Вы можете бронировать беседки.
                   </p>
 
-                  <p className="mt-2 text-2xl font-bold text-slate-900">
-                    {unitTitle} №{membership.unitNumber}
+                  <button
+                    type="button"
+                    onClick={disconnectUnit}
+                    className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
+                  >
+                    Отвязать помещение
+                  </button>
+                </section>
+
+                {/* Участники помещения */}
+                <section className="mt-6 rounded-2xl border border-purple-300 bg-purple-50 p-5">
+                  <div className="text-center text-3xl">
+                    👥
+                  </div>
+
+                  <h2 className="mt-3 text-center text-lg font-bold text-purple-950">
+                    Участники помещения
+                  </h2>
+
+                  <p className="mt-2 text-center text-sm text-purple-900">
+                    Здесь отображаются другие Telegram-аккаунты, привязанные к вашему помещению.
                   </p>
-                </div>
 
-                <p className="mt-4 text-sm font-medium text-green-950">
-                  Вы можете бронировать беседки.
-                </p>
+                  {membersLoading && (
+                    <p className="mt-4 text-center text-sm text-purple-900">
+                      Загружаем участников...
+                    </p>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={disconnectUnit}
-                  className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
-                >
-                  Отвязать помещение
-                </button>
-              </section>
+                  {!membersLoading && members.length === 0 && (
+                    <div className="mt-4 rounded-xl bg-white p-4 text-center">
+                      <p className="text-sm font-medium text-slate-700">
+                        Других привязанных участников пока нет.
+                      </p>
+                    </div>
+                  )}
+
+                  {!membersLoading &&
+                    members.map((member) => (
+                      <div
+                        key={member.id}
+                        className="mt-4 rounded-xl border border-purple-200 bg-white p-4"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-purple-100 text-xl">
+                            👤
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <p className="break-words font-bold text-slate-900">
+                              {member.firstName || "Жилец"}
+                            </p>
+
+                            <p className="mt-1 text-xs font-medium text-green-800">
+                              Аккаунт привязан
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeMember(member)}
+                          disabled={deletingMemberId === member.id}
+                          className="mt-4 w-full rounded-xl border-2 border-red-600 bg-white py-3 font-bold text-red-700 disabled:opacity-50"
+                        >
+                          {deletingMemberId === member.id
+                            ? "Удаляем..."
+                            : "Удалить привязку"}
+                        </button>
+                      </div>
+                    ))}
+
+                  <button
+                    type="button"
+                    onClick={() => loadMembers()}
+                    disabled={membersLoading}
+                    className="mt-4 w-full rounded-xl bg-purple-800 py-3 font-bold text-white disabled:opacity-50"
+                  >
+                    Обновить список
+                  </button>
+                </section>
+              </>
             )}
 
           {/* Ожидание подтверждения */}
