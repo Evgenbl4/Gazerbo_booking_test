@@ -105,6 +105,9 @@ export default function Home() {
   const [membershipLoading, setMembershipLoading] = useState(false);
   const [membershipError, setMembershipError] = useState(false);
 
+  const [unitType, setUnitType] = useState<"flat" | "apartment">("flat");
+  const [unitNumber, setUnitNumber] = useState("");
+
   // Загрузка занятости беседок
   useEffect(() => {
     let cancelled = false;
@@ -257,6 +260,67 @@ export default function Home() {
     }
   }, [telegramReady, initData]);
 
+  // Привязка помещения
+  async function connectUnit() {
+    if (!initData || !telegramReady) {
+      return;
+    }
+
+    if (!unitNumber) {
+      setMessage("Выберите номер помещения.");
+      return;
+    }
+
+    const number = Number(unitNumber);
+    const maxNumber = unitType === "flat" ? 136 : 56;
+
+    if (
+      !Number.isInteger(number) ||
+      number < 1 ||
+      number > maxNumber
+    ) {
+      setMessage(`Выберите номер от 1 до ${maxNumber}.`);
+      return;
+    }
+
+    setMembershipLoading(true);
+    setMessage("");
+
+    try {
+      const response = await fetch("/api/unit", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          unitType,
+          unitNumber: number,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось привязать помещение"
+        );
+      }
+
+      setMessage(result.message || "Заявка обработана.");
+
+      await loadMembership();
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Произошла ошибка"
+      );
+    } finally {
+      setMembershipLoading(false);
+    }
+  }
+
   // Проверка свободного времени
   function isHourAvailable(hour: number) {
     return (
@@ -289,6 +353,8 @@ export default function Home() {
   const unitName =
     membership?.unitType === "flat" ? "квартире" : "апартаменте";
 
+  const maxNumber = unitType === "flat" ? 136 : 56;
+
   return (
     <main className="min-h-screen bg-slate-100 px-3 py-6">
       <div className="mx-auto max-w-md overflow-hidden rounded-3xl bg-white shadow-lg">
@@ -312,22 +378,22 @@ export default function Home() {
             👤 Мой профиль
           </a>
 
-          {/* Проверка подключения Telegram */}
+          {/* Подключение Telegram */}
           {telegramChecking && (
-            <div className="mb-5 rounded-xl bg-blue-50 p-4 text-sm text-blue-800">
+            <div className="mb-5 rounded-xl bg-blue-50 p-4 text-sm text-blue-900">
               Подключаемся к Telegram...
             </div>
           )}
 
           {!telegramChecking && !telegramReady && (
-            <div className="mb-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">
+            <div className="mb-5 rounded-xl bg-amber-100 p-4 text-sm font-medium text-amber-900">
               Не удалось подключиться к Telegram. Закройте приложение и откройте его снова через бота.
             </div>
           )}
 
-          {/* Проверка привязки помещения */}
+          {/* Проверка привязки */}
           {telegramReady && membershipLoading && (
-            <div className="mb-5 rounded-xl bg-blue-50 p-4 text-sm text-blue-800">
+            <div className="mb-5 rounded-xl bg-blue-100 p-4 text-sm font-medium text-blue-900">
               Проверяем привязку помещения...
             </div>
           )}
@@ -335,12 +401,12 @@ export default function Home() {
           {telegramReady &&
             !membershipLoading &&
             membershipError && (
-              <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4">
+              <div className="mb-5 rounded-2xl border border-red-300 bg-red-50 p-4">
                 <h2 className="font-bold text-red-900">
                   Не удалось проверить привязку
                 </h2>
 
-                <p className="mt-2 text-sm text-red-800">
+                <p className="mt-2 text-sm text-red-900">
                   Бронирование временно недоступно. Попробуйте обновить страницу.
                 </p>
 
@@ -354,29 +420,82 @@ export default function Home() {
               </div>
             )}
 
-          {/* Пользователь не привязан */}
+          {/* Привязка отсутствует */}
           {telegramReady &&
             !membershipLoading &&
             !membershipError &&
             !membership && (
-              <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+              <section className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 p-5">
                 <div className="text-center text-4xl">🏠</div>
 
-                <h2 className="mt-3 text-center text-lg font-bold text-amber-900">
+                <h2 className="mt-3 text-center text-lg font-bold text-amber-950">
                   Сначала привяжите помещение
                 </h2>
 
-                <p className="mt-3 text-center text-sm text-amber-800">
+                <p className="mt-3 text-center text-sm font-medium text-amber-950">
                   Чтобы бронировать беседку, необходимо указать квартиру или апартамент, в котором вы проживаете.
                 </p>
 
-                <a
-                  href="/profile"
-                  className="mt-5 block w-full rounded-xl bg-green-700 py-3 text-center font-bold text-white"
+                <label className="mt-5 block text-sm font-bold text-slate-900">
+                  Тип помещения
+                </label>
+
+                <select
+                  value={unitType}
+                  onChange={(event) => {
+                    setUnitType(
+                      event.target.value as "flat" | "apartment"
+                    );
+                    setUnitNumber("");
+                    setMessage("");
+                  }}
+                  className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
                 >
-                  Привязать квартиру или апартамент
-                </a>
-              </div>
+                  <option value="flat">Квартира</option>
+                  <option value="apartment">Апартамент</option>
+                </select>
+
+                <label className="mt-4 block text-sm font-bold text-slate-900">
+                  Номер помещения
+                </label>
+
+                <select
+                  value={unitNumber}
+                  onChange={(event) => {
+                    setUnitNumber(event.target.value);
+                    setMessage("");
+                  }}
+                  className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
+                >
+                  <option value="">Выберите номер</option>
+
+                  {Array.from(
+                    { length: maxNumber },
+                    (_, index) => index + 1
+                  ).map((number) => (
+                    <option key={number} value={String(number)}>
+                      {number}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={connectUnit}
+                  disabled={membershipLoading || !unitNumber}
+                  className="mt-5 w-full rounded-xl bg-green-800 py-3 font-bold text-white disabled:bg-slate-400"
+                >
+                  {membershipLoading
+                    ? "Отправляем..."
+                    : "Привязать помещение"}
+                </button>
+
+                {message && (
+                  <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm font-medium text-blue-900">
+                    {message}
+                  </div>
+                )}
+              </section>
             )}
 
           {/* Заявка ожидает подтверждения */}
@@ -384,14 +503,14 @@ export default function Home() {
             !membershipLoading &&
             !membershipError &&
             membership?.status === "pending" && (
-              <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+              <div className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 p-5">
                 <div className="text-center text-4xl">⏳</div>
 
-                <h2 className="mt-3 text-center text-lg font-bold text-amber-900">
+                <h2 className="mt-3 text-center text-lg font-bold text-amber-950">
                   Ожидается подтверждение
                 </h2>
 
-                <p className="mt-3 text-center text-sm text-amber-800">
+                <p className="mt-3 text-center text-sm font-medium text-amber-950">
                   Ваша заявка на привязку помещения ещё не подтверждена.
                   Бронирование станет доступно после подтверждения.
                 </p>
@@ -405,20 +524,20 @@ export default function Home() {
               </div>
             )}
 
-          {/* Активная привязка */}
+          {/* Календарь только при активной привязке */}
           {telegramReady &&
             !membershipLoading &&
             !membershipError &&
             membership?.status === "active" && (
               <>
-                <div className="mb-5 rounded-2xl border border-green-200 bg-green-50 p-4">
-                  <p className="font-bold text-green-900">
+                <div className="mb-5 rounded-2xl border border-green-300 bg-green-50 p-4">
+                  <p className="font-bold text-green-950">
                     🏠 Вы закреплены за {unitName} №
                     {membership.unitNumber}
                   </p>
                 </div>
 
-                <h2 className="mb-3 text-lg font-bold text-slate-800">
+                <h2 className="mb-3 text-lg font-bold text-slate-900">
                   Выберите дату
                 </h2>
 
@@ -438,8 +557,8 @@ export default function Home() {
                         }}
                         className={`rounded-xl py-3 text-center ${
                           active
-                            ? "bg-green-700 text-white"
-                            : "bg-slate-100 text-slate-700"
+                            ? "bg-green-800 text-white"
+                            : "bg-slate-100 text-slate-900"
                         }`}
                       >
                         <span className="block text-xs">
@@ -455,22 +574,22 @@ export default function Home() {
                 </div>
 
                 <div className="mt-7">
-                  <h2 className="text-lg font-bold text-slate-800">
+                  <h2 className="text-lg font-bold text-slate-900">
                     Свободное время
                   </h2>
 
-                  <p className="mt-1 text-sm text-slate-500">
+                  <p className="mt-1 text-sm text-slate-700">
                     Выберите время начала бронирования
                   </p>
 
                   {loading && (
-                    <p className="mt-3 text-sm text-slate-500">
+                    <p className="mt-3 text-sm text-slate-700">
                       Загружаем занятость беседок...
                     </p>
                   )}
 
                   {error && (
-                    <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+                    <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm font-medium text-red-900">
                       {error}
                     </p>
                   )}
@@ -498,8 +617,8 @@ export default function Home() {
                               !available
                                 ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
                                 : active
-                                  ? "border-green-700 bg-green-700 text-white"
-                                  : "border-green-200 bg-green-50 text-green-800"
+                                  ? "border-green-800 bg-green-800 text-white"
+                                  : "border-green-300 bg-green-50 text-green-900"
                             }`}
                           >
                             {String(hour).padStart(2, "0")}:00
@@ -515,14 +634,14 @@ export default function Home() {
                     </div>
                   )}
 
-                  <p className="mt-3 text-xs text-slate-500">
+                  <p className="mt-3 text-xs text-slate-700">
                     Серые часы заняты обеими беседками.
                   </p>
                 </div>
 
                 {selectedStart !== null && !loading && !error && (
-                  <section className="mt-7 rounded-2xl bg-slate-50 p-4">
-                    <h2 className="text-lg font-bold text-slate-800">
+                  <section className="mt-7 rounded-2xl bg-slate-100 p-4">
+                    <h2 className="text-lg font-bold text-slate-900">
                       Продолжительность
                     </h2>
 
@@ -546,8 +665,8 @@ export default function Home() {
                               !available
                                 ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
                                 : duration === hours
-                                  ? "border-green-700 bg-green-700 text-white"
-                                  : "border-slate-300 bg-white text-slate-700"
+                                  ? "border-green-800 bg-green-800 text-white"
+                                  : "border-slate-300 bg-white text-slate-900"
                             }`}
                           >
                             {hours} ч.
@@ -557,11 +676,11 @@ export default function Home() {
                     </div>
 
                     <div className="mt-4 rounded-xl bg-white p-3 text-center">
-                      <p className="text-sm text-slate-500">
+                      <p className="text-sm text-slate-700">
                         Ваше время
                       </p>
 
-                      <p className="mt-1 text-xl font-bold text-green-800">
+                      <p className="mt-1 text-xl font-bold text-green-900">
                         {String(selectedStart).padStart(2, "0")}:00 —{" "}
                         {String(selectedStart + duration).padStart(2, "0")}:00
                       </p>
@@ -571,7 +690,7 @@ export default function Home() {
                       type="button"
                       onClick={confirmBooking}
                       disabled={!isDurationAvailable(duration)}
-                      className="mt-4 w-full rounded-xl bg-green-700 py-4 font-bold text-white disabled:bg-slate-300"
+                      className="mt-4 w-full rounded-xl bg-green-800 py-4 font-bold text-white disabled:bg-slate-400"
                     >
                       Продолжить
                     </button>
@@ -579,17 +698,17 @@ export default function Home() {
                 )}
 
                 {message && (
-                  <div className="mt-4 rounded-xl bg-blue-50 p-4 text-sm text-blue-800">
+                  <div className="mt-4 rounded-xl bg-blue-100 p-4 text-sm font-medium text-blue-900">
                     {message}
                   </div>
                 )}
 
-                <div className="mt-6 rounded-xl bg-green-50 p-4 text-center">
-                  <p className="font-semibold text-green-800">
+                <div className="mt-6 rounded-xl bg-green-100 p-4 text-center">
+                  <p className="font-semibold text-green-900">
                     Бесплатное бронирование
                   </p>
 
-                  <p className="mt-1 text-sm text-green-700">
+                  <p className="mt-1 text-sm text-green-900">
                     Ежедневно с 10:00 до 23:00
                   </p>
                 </div>
