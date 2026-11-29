@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { validate, parse } from '@tma.js/init-data-node'
+import { supabaseAdmin } from '@/app/lib/supabase'
 
 export const runtime = 'nodejs'
 
@@ -36,6 +37,26 @@ export async function POST(request: Request) {
       )
     }
 
+    const { error } = await supabaseAdmin
+      .from('telegram_users')
+      .upsert(
+        {
+          telegram_id: user.id,
+          first_name: user.first_name,
+          username: user.username ?? null,
+        },
+        { onConflict: 'telegram_id' }
+      )
+
+    if (error) {
+      console.error('Ошибка сохранения пользователя:', error)
+
+      return NextResponse.json(
+        { success: false, error: 'Не удалось сохранить пользователя' },
+        { status: 500 }
+      )
+    }
+
     return NextResponse.json({
       success: true,
       user: {
@@ -44,7 +65,9 @@ export async function POST(request: Request) {
         username: user.username ?? null,
       },
     })
-  } catch {
+  } catch (error) {
+    console.error('Ошибка проверки Telegram:', error)
+
     return NextResponse.json(
       {
         success: false,
