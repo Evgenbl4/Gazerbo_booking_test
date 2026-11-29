@@ -446,6 +446,15 @@ export default function Home() {
         </header>
 
         <div className="p-4">
+
+          {/* Кнопка перехода в профиль */}
+          <a
+            href="/profile"
+            className="mb-5 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
+          >
+            👤 Мой профиль
+          </a>
+
           <section className="rounded-2xl border border-green-200 bg-green-50 p-4">
             <h2 className="text-lg font-bold text-green-900">
               Привязка помещения
