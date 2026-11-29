@@ -307,39 +307,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Записываем действие жильца в журнал
-const bookingId = data?.booking_id;
-
-if (bookingId) {
-  const { error: logError } = await supabaseAdmin
-    .from("logs")
-    .insert({
-      actor_type: "resident",
-      telegram_user_id: telegramUser.id,
-      unit_id: membership.unit_id,
-      action: "booking_created",
-      booking_id: bookingId,
-      gazebo_number: gazeboNumber,
-      booking_date: bookingDate,
-      start_time: startTime,
-      end_time: data.end_time,
-      details: {
-        duration_hours: durationHours,
-      },
-    });
-
-  if (logError) {
-    console.error(
-      "Ошибка записи создания бронирования в журнал:",
-      logError
-    );
-  } else {
-    console.log("Бронирование успешно записано в журнал:", bookingId);
-  }
-} else {
-  console.error("RPC не вернул booking_id:", data);
-}
-
+    // Запись в logs теперь выполняется автоматически триггером Supabase
     return NextResponse.json({
       success: true,
       booking: data,
