@@ -31,6 +31,13 @@ type UnitRequest = {
   firstName: string;
 };
 
+type Membership = {
+  id: number;
+  status: "active" | "pending";
+  unitType: "flat" | "apartment";
+  unitNumber: number;
+};
+
 function dateKey(date: Date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/Moscow",
@@ -92,6 +99,7 @@ export default function Home() {
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [selectedStart, setSelectedStart] = useState<number | null>(null);
   const [duration, setDuration] = useState(1);
+
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -106,6 +114,9 @@ export default function Home() {
   const [unitLoading, setUnitLoading] = useState(false);
   const [unitMessage, setUnitMessage] = useState("");
   const [unitStatus, setUnitStatus] = useState("");
+
+  const [membership, setMembership] = useState<Membership | null>(null);
+  const [membershipLoading, setMembershipLoading] = useState(false);
 
   const [requests, setRequests] = useState<UnitRequest[]>([]);
   const [requestsLoading, setRequestsLoading] = useState(false);
@@ -160,7 +171,7 @@ export default function Home() {
     };
   }, [todayKey, lastDate]);
 
-  // Ожидание и регистрация пользователя Telegram
+  // Подключение Telegram
   useEffect(() => {
     let cancelled = false;
     let attempts = 0;
@@ -242,6 +253,39 @@ export default function Home() {
     };
   }, []);
 
+  // Загрузка информации о привязке помещения
+  async function loadMembership(data = initData) {
+    if (!data) return;
+
+    setMembershipLoading(true);
+
+    try {
+      const response = await fetch(
+        `/api/unit?initData=${encodeURIComponent(data)}`
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось проверить привязку помещения"
+        );
+      }
+
+      setMembership(result.membership ?? null);
+    } catch (error) {
+      console.error("Ошибка загрузки привязки:", error);
+
+      setUnitMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось проверить привязку помещения"
+      );
+    } finally {
+      setMembershipLoading(false);
+    }
+  }
+
   // Загрузка заявок на подтверждение
   async function loadUnitRequests() {
     if (!initData || !telegramReady) return;
@@ -275,9 +319,10 @@ export default function Home() {
     }
   }
 
-  // Загрузка заявок после подключения Telegram
+  // После подключения Telegram загружаем привязку и заявки
   useEffect(() => {
     if (telegramReady && initData) {
+      loadMembership(initData);
       loadUnitRequests();
     }
   }, [telegramReady, initData]);
@@ -388,9 +433,8 @@ export default function Home() {
       setUnitStatus(result.status ?? "");
       setUnitMessage(result.message ?? "Заявка обработана.");
 
-      if (result.status === "active") {
-        await loadUnitRequests();
-      }
+      await loadMembership();
+      await loadUnitRequests();
     } catch (error) {
       setUnitMessage(
         error instanceof Error
@@ -430,6 +474,9 @@ export default function Home() {
     );
   }
 
+  const unitName =
+    membership?.unitType === "flat" ? "квартире" : "апартаменте";
+
   return (
     <main className="min-h-screen bg-slate-100 px-3 py-6">
       <div className="mx-auto max-w-md overflow-hidden rounded-3xl bg-white shadow-lg">
@@ -446,7 +493,6 @@ export default function Home() {
         </header>
 
         <div className="p-4">
-
           {/* Кнопка перехода в профиль */}
           <a
             href="/profile"
@@ -455,98 +501,143 @@ export default function Home() {
             👤 Мой профиль
           </a>
 
-          <section className="rounded-2xl border border-green-200 bg-green-50 p-4">
-            <h2 className="text-lg font-bold text-green-900">
-              Привязка помещения
-            </h2>
-
-            <p className="mt-1 text-sm text-green-800">
-              Укажите квартиру или апартамент, к которому относится ваш аккаунт.
-            </p>
-
-            {telegramChecking && (
-              <p className="mt-3 rounded-xl bg-white p-3 text-sm text-blue-800">
-                Подключаемся к Telegram...
-              </p>
-            )}
-
-            {!telegramReady && !telegramChecking && (
-              <p className="mt-3 rounded-xl bg-white p-3 text-sm text-amber-800">
-                Не удалось получить данные Telegram. Закройте приложение и откройте его снова через кнопку бота.
-              </p>
-            )}
-
-            {telegramReady && (
-              <p className="mt-3 rounded-xl bg-white p-3 text-sm text-green-800">
-                Telegram подключён. Можно привязать помещение.
-              </p>
-            )}
-
-            <label className="mt-4 block text-sm font-semibold text-slate-700">
-              Тип помещения
-            </label>
-
-            <select
-              value={unitType}
-              onChange={(event) => {
-                setUnitType(event.target.value);
-                setUnitNumber("1");
-                setUnitMessage("");
-                setUnitStatus("");
-              }}
-              className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-800"
-            >
-              <option value="flat">Квартира</option>
-              <option value="apartment">Апартамент</option>
-            </select>
-
-            <label className="mt-4 block text-sm font-semibold text-slate-700">
-              Номер помещения
-            </label>
-
-            <input
-              type="number"
-              min="1"
-              max={unitType === "flat" ? 136 : 56}
-              value={unitNumber}
-              onChange={(event) => {
-                setUnitNumber(event.target.value);
-                setUnitMessage("");
-                setUnitStatus("");
-              }}
-              className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-800"
-              placeholder="Введите номер"
-            />
-
-            <button
-              onClick={connectUnit}
-              disabled={!telegramReady || unitLoading}
-              className="mt-4 w-full rounded-xl bg-green-700 py-3 font-bold text-white disabled:bg-slate-300"
-            >
-              {unitLoading ? "Отправляем..." : "Привязать помещение"}
-            </button>
-
-            {unitMessage && (
-              <div className="mt-3 rounded-xl bg-white p-3 text-sm text-slate-700">
-                {unitMessage}
-
-                {unitStatus === "pending" && (
-                  <p className="mt-1 font-semibold text-amber-700">
-                    Ожидается подтверждение.
-                  </p>
-                )}
-
-                {unitStatus === "active" && (
-                  <p className="mt-1 font-semibold text-green-700">
-                    Помещение привязано.
-                  </p>
-                )}
-              </div>
-            )}
-          </section>
-
+          {/* Информация о привязке помещения */}
           {telegramReady && (
-            <section className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+            <section className="mb-5">
+              {membershipLoading && (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+                  Проверяем привязку помещения...
+                </div>
+              )}
+
+              {!membershipLoading &&
+                membership?.status === "active" && (
+                  <div className="rounded-2xl border border-green-200 bg-green-50 p-4">
+                    <div className="text-2xl">🏠</div>
+
+                    <h2 className="mt-2 font-bold text-green-900">
+                      Вы закреплены за {unitName} №
+                      {membership.unitNumber}
+                    </h2>
+
+                    <p className="mt-1 text-sm text-green-800">
+                      Ваш аккаунт привязан к помещению.
+                      Управлять привязкой можно в профиле.
+                    </p>
+                  </div>
+                )}
+
+              {!membershipLoading &&
+                membership?.status === "pending" && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                    <h2 className="font-bold text-amber-900">
+                      Заявка ожидает подтверждения
+                    </h2>
+
+                    <p className="mt-1 text-sm text-amber-800">
+                      Вы подали заявку на привязку к{" "}
+                      {membership.unitType === "flat"
+                        ? "квартире"
+                        : "апартаменту"}{" "}
+                      №{membership.unitNumber}.
+                    </p>
+                  </div>
+                )}
+
+              {!membershipLoading && !membership && (
+                <section className="rounded-2xl border border-green-200 bg-green-50 p-4">
+                  <h2 className="text-lg font-bold text-green-900">
+                    Привязка помещения
+                  </h2>
+
+                  <p className="mt-1 text-sm text-green-800">
+                    Укажите квартиру или апартамент, к которому относится ваш аккаунт.
+                  </p>
+
+                  <label className="mt-4 block text-sm font-semibold text-slate-700">
+                    Тип помещения
+                  </label>
+
+                  <select
+                    value={unitType}
+                    onChange={(event) => {
+                      setUnitType(event.target.value);
+                      setUnitNumber("1");
+                      setUnitMessage("");
+                      setUnitStatus("");
+                    }}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-800"
+                  >
+                    <option value="flat">Квартира</option>
+                    <option value="apartment">Апартамент</option>
+                  </select>
+
+                  <label className="mt-4 block text-sm font-semibold text-slate-700">
+                    Номер помещения
+                  </label>
+
+                  <input
+                    type="number"
+                    min="1"
+                    max={unitType === "flat" ? 136 : 56}
+                    value={unitNumber}
+                    onChange={(event) => {
+                      setUnitNumber(event.target.value);
+                      setUnitMessage("");
+                      setUnitStatus("");
+                    }}
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-800"
+                    placeholder="Введите номер"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={connectUnit}
+                    disabled={!telegramReady || unitLoading}
+                    className="mt-4 w-full rounded-xl bg-green-700 py-3 font-bold text-white disabled:bg-slate-300"
+                  >
+                    {unitLoading
+                      ? "Отправляем..."
+                      : "Привязать помещение"}
+                  </button>
+
+                  {unitMessage && (
+                    <div className="mt-3 rounded-xl bg-white p-3 text-sm text-slate-700">
+                      {unitMessage}
+
+                      {unitStatus === "pending" && (
+                        <p className="mt-1 font-semibold text-amber-700">
+                          Ожидается подтверждение.
+                        </p>
+                      )}
+
+                      {unitStatus === "active" && (
+                        <p className="mt-1 font-semibold text-green-700">
+                          Помещение привязано.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+            </section>
+          )}
+
+          {telegramChecking && (
+            <p className="mb-5 rounded-xl bg-blue-50 p-3 text-sm text-blue-800">
+              Подключаемся к Telegram...
+            </p>
+          )}
+
+          {!telegramReady && !telegramChecking && (
+            <p className="mb-5 rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+              Не удалось получить данные Telegram. Закройте приложение и откройте его снова через кнопку бота.
+            </p>
+          )}
+
+          {/* Заявки на привязку */}
+          {telegramReady && (
+            <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-lg font-bold text-amber-900">
                   Заявки на привязку
@@ -644,6 +735,7 @@ export default function Home() {
               return (
                 <button
                   key={key}
+                  type="button"
                   onClick={() => {
                     setSelectedDate(key);
                     setSelectedStart(null);
@@ -700,6 +792,7 @@ export default function Home() {
                   return (
                     <button
                       key={hour}
+                      type="button"
                       disabled={!available}
                       onClick={() => {
                         setSelectedStart(hour);
@@ -748,6 +841,7 @@ export default function Home() {
                   return (
                     <button
                       key={hours}
+                      type="button"
                       disabled={!available}
                       onClick={() => {
                         setDuration(hours);
@@ -778,6 +872,7 @@ export default function Home() {
               </div>
 
               <button
+                type="button"
                 onClick={confirmBooking}
                 disabled={!isDurationAvailable(duration)}
                 className="mt-4 w-full rounded-xl bg-green-700 py-4 font-bold text-white disabled:bg-slate-300"
