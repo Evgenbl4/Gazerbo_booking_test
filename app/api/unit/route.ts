@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { validate, parse } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
+import { checkTelegramGroupMembership } from "@/app/lib/telegram-group";
 
 export const runtime = "nodejs";
 
@@ -20,6 +21,15 @@ async function getTelegramUser(initData: unknown) {
     return null;
   }
 
+  // Проверяем участие пользователя в общей Telegram-группе
+  const isGroupMember = await checkTelegramGroupMembership(
+    telegramUser.id
+  );
+
+  if (!isGroupMember) {
+    throw new Error("GROUP_MEMBERSHIP_REQUIRED");
+  }
+
   const { data: user, error } = await supabaseAdmin
     .from("telegram_users")
     .select("id")
@@ -31,6 +41,24 @@ async function getTelegramUser(initData: unknown) {
   }
 
   return user;
+}
+
+function groupAccessErrorResponse(error: unknown) {
+  if (
+    error instanceof Error &&
+    error.message === "GROUP_MEMBERSHIP_REQUIRED"
+  ) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "GROUP_MEMBERSHIP_REQUIRED",
+        error: "Доступ к приложению есть только у участников группы жильцов.",
+      },
+      { status: 403 }
+    );
+  }
+
+  return null;
 }
 
 // Запись события в журнал действий
@@ -107,6 +135,12 @@ export async function GET(request: Request) {
       },
     });
   } catch (error) {
+    const accessError = groupAccessErrorResponse(error);
+
+    if (accessError) {
+      return accessError;
+    }
+
     console.error("Ошибка проверки помещения:", error);
 
     return NextResponse.json(
@@ -246,7 +280,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Записываем создание привязки или заявку в журнал
     await writeUnitLog({
       telegramUserId: user.id,
       unitId: unit.id,
@@ -270,6 +303,12 @@ export async function POST(request: Request) {
           : "Заявка отправлена. Ожидается подтверждение первого жильца",
     });
   } catch (error) {
+    const accessError = groupAccessErrorResponse(error);
+
+    if (accessError) {
+      return accessError;
+    }
+
     console.error("Ошибка привязки помещения:", error);
 
     return NextResponse.json(
@@ -314,8 +353,6 @@ export async function DELETE(request: Request) {
       });
     }
 
-    // Если есть ожидающая заявка второго жильца,
-    // сначала её необходимо обработать.
     if (membership.status === "active") {
       const { count, error: pendingError } = await supabaseAdmin
         .from("unit_members")
@@ -339,7 +376,6 @@ export async function DELETE(request: Request) {
       }
     }
 
-    // Получаем сведения о помещении для журнала
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
       .select("unit_type, unit_number")
@@ -360,7 +396,6 @@ export async function DELETE(request: Request) {
       throw deleteError;
     }
 
-    // Записываем отвязку в журнал
     await writeUnitLog({
       telegramUserId: user.id,
       unitId: membership.unit_id,
@@ -377,6 +412,12 @@ export async function DELETE(request: Request) {
       message: "Ваш аккаунт отвязан от помещения",
     });
   } catch (error) {
+    const accessError = groupAccessErrorResponse(error);
+
+    if (accessError) {
+      return accessError;
+    }
+
     console.error("Ошибка отвязки помещения:", error);
 
     return NextResponse.json(
