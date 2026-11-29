@@ -4,19 +4,101 @@ import { supabaseAdmin } from '@/app/lib/supabase'
 
 export const runtime = 'nodejs'
 
-export async function POST(request: Request) {
-  try {
-    const botToken = process.env.TELEGRAM_BOT_TOKEN
+async function getTelegramUser(initData: unknown) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN
 
-    if (!botToken) {
+  if (!botToken || typeof initData !== 'string' || !initData) {
+    return null
+  }
+
+  validate(initData, botToken, { expiresIn: 3600 })
+
+  const telegramData = parse(initData)
+  const telegramUser = telegramData.user
+
+  if (!telegramUser?.id) {
+    return null
+  }
+
+  const { data: user, error } = await supabaseAdmin
+    .from('telegram_users')
+    .select('id')
+    .eq('telegram_id', telegramUser.id)
+    .single()
+
+  if (error || !user) {
+    return null
+  }
+
+  return user
+}
+
+// Проверка текущей привязки
+export async function GET(request: Request) {
+  try {
+    const { searchParams } = new URL(request.url)
+    const initData = searchParams.get('initData')
+
+    const user = await getTelegramUser(initData)
+
+    if (!user) {
       return NextResponse.json(
-        { success: false, error: 'Токен бота не настроен' },
-        { status: 500 }
+        { success: false, error: 'Не удалось проверить Telegram' },
+        { status: 401 }
       )
     }
 
-    const body = await request.json()
+    const { data: membership, error } = await supabaseAdmin
+      .from('unit_members')
+      .select('id, unit_id, status')
+      .eq('telegram_user_id', user.id)
+      .in('status', ['active', 'pending'])
+      .maybeSingle()
 
+    if (error) {
+      throw error
+    }
+
+    if (!membership) {
+      return NextResponse.json({
+        success: true,
+        membership: null,
+      })
+    }
+
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from('units')
+      .select('unit_type, unit_number')
+      .eq('id', membership.unit_id)
+      .single()
+
+    if (unitError || !unit) {
+      throw unitError || new Error('Помещение не найдено')
+    }
+
+    return NextResponse.json({
+      success: true,
+      membership: {
+        id: membership.id,
+        status: membership.status,
+        unitType: unit.unit_type,
+        unitNumber: unit.unit_number,
+      },
+    })
+  } catch (error) {
+    console.error('Ошибка проверки помещения:', error)
+
+    return NextResponse.json(
+      { success: false, error: 'Не удалось проверить привязку помещения' },
+      { status: 500 }
+    )
+  }
+}
+
+// Создание привязки
+export async function POST(request: Request) {
+  try {
+    const body = await request.json()
     const { initData, unitType, unitNumber } = body
 
     if (
@@ -33,7 +115,6 @@ export async function POST(request: Request) {
     }
 
     const number = Number(unitNumber)
-
     const maxNumber = unitType === 'flat' ? 136 : 56
 
     if (number > maxNumber) {
@@ -43,28 +124,12 @@ export async function POST(request: Request) {
       )
     }
 
-    validate(initData, botToken, { expiresIn: 3600 })
+    const user = await getTelegramUser(initData)
 
-    const telegramData = parse(initData)
-    const telegramUser = telegramData.user
-
-    if (!telegramUser?.id) {
+    if (!user) {
       return NextResponse.json(
-        { success: false, error: 'Не удалось определить Telegram-пользователя' },
+        { success: false, error: 'Не удалось проверить Telegram' },
         { status: 401 }
-      )
-    }
-
-    const { data: user, error: userError } = await supabaseAdmin
-      .from('telegram_users')
-      .select('id')
-      .eq('telegram_id', telegramUser.id)
-      .single()
-
-    if (userError || !user) {
-      return NextResponse.json(
-        { success: false, error: 'Пользователь не найден. Откройте приложение заново.' },
-        { status: 404 }
       )
     }
 
@@ -84,29 +149,34 @@ export async function POST(request: Request) {
 
     const { data: existing, error: existingError } = await supabaseAdmin
       .from('unit_members')
-      .select('id, status')
-      .eq('unit_id', unit.id)
+      .select('id, status, unit_id')
       .eq('telegram_user_id', user.id)
+      .in('status', ['active', 'pending'])
       .maybeSingle()
 
     if (existingError) {
-      console.error('Ошибка проверки привязки:', existingError)
-
-      return NextResponse.json(
-        { success: false, error: 'Не удалось проверить привязку' },
-        { status: 500 }
-      )
+      throw existingError
     }
 
     if (existing) {
-      return NextResponse.json({
-        success: true,
-        status: existing.status,
-        message:
-          existing.status === 'active'
-            ? 'Ваш аккаунт уже привязан к этому помещению'
-            : 'Ваша заявка уже ожидает подтверждения',
-      })
+      if (existing.unit_id === unit.id) {
+        return NextResponse.json({
+          success: true,
+          status: existing.status,
+          message:
+            existing.status === 'active'
+              ? 'Ваш аккаунт уже привязан к этому помещению'
+              : 'Ваша заявка уже ожидает подтверждения',
+        })
+      }
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Ваш аккаунт уже связан с другим помещением',
+        },
+        { status: 409 }
+      )
     }
 
     const { count, error: countError } = await supabaseAdmin
@@ -116,17 +186,15 @@ export async function POST(request: Request) {
       .in('status', ['active', 'pending'])
 
     if (countError) {
-      console.error('Ошибка проверки жильцов:', countError)
-
-      return NextResponse.json(
-        { success: false, error: 'Не удалось проверить помещение' },
-        { status: 500 }
-      )
+      throw countError
     }
 
     if ((count ?? 0) >= 2) {
       return NextResponse.json(
-        { success: false, error: 'К этому помещению уже привязаны два аккаунта' },
+        {
+          success: false,
+          error: 'К этому помещению уже привязаны два аккаунта',
+        },
         { status: 409 }
       )
     }
@@ -145,7 +213,10 @@ export async function POST(request: Request) {
       console.error('Ошибка создания привязки:', insertError)
 
       return NextResponse.json(
-        { success: false, error: 'Не удалось создать привязку. Возможно, аккаунт уже связан с другим помещением.' },
+        {
+          success: false,
+          error: 'Не удалось создать привязку. Возможно, аккаунт уже связан с другим помещением.',
+        },
         { status: 409 }
       )
     }
@@ -163,7 +234,88 @@ export async function POST(request: Request) {
 
     return NextResponse.json(
       { success: false, error: 'Не удалось проверить данные Telegram' },
-      { status: 401 }
+      { status: 500 }
+    )
+  }
+}
+
+// Отвязка текущего Telegram-аккаунта
+export async function DELETE(request: Request) {
+  try {
+    const body = await request.json()
+    const user = await getTelegramUser(body?.initData)
+
+    if (!user) {
+      return NextResponse.json(
+        { success: false, error: 'Не удалось проверить Telegram' },
+        { status: 401 }
+      )
+    }
+
+    const { data: membership, error: membershipError } =
+      await supabaseAdmin
+        .from('unit_members')
+        .select('id, unit_id, status')
+        .eq('telegram_user_id', user.id)
+        .in('status', ['active', 'pending'])
+        .maybeSingle()
+
+    if (membershipError) {
+      throw membershipError
+    }
+
+    if (!membership) {
+      return NextResponse.json({
+        success: true,
+        message: 'Ваш аккаунт уже не привязан к помещению',
+      })
+    }
+
+    // Если есть ожидающая заявка второго жильца,
+    // сначала её необходимо обработать.
+    if (membership.status === 'active') {
+      const { count, error: pendingError } = await supabaseAdmin
+        .from('unit_members')
+        .select('id', { count: 'exact', head: true })
+        .eq('unit_id', membership.unit_id)
+        .eq('status', 'pending')
+
+      if (pendingError) {
+        throw pendingError
+      }
+
+      if ((count ?? 0) > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              'Сначала подтвердите или отклоните ожидающую заявку второго жильца.',
+          },
+          { status: 409 }
+        )
+      }
+    }
+
+    const { error: deleteError } = await supabaseAdmin
+      .from('unit_members')
+      .delete()
+      .eq('id', membership.id)
+      .eq('telegram_user_id', user.id)
+
+    if (deleteError) {
+      throw deleteError
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: 'Ваш аккаунт отвязан от помещения',
+    })
+  } catch (error) {
+    console.error('Ошибка отвязки помещения:', error)
+
+    return NextResponse.json(
+      { success: false, error: 'Не удалось отвязать помещение' },
+      { status: 500 }
     )
   }
 }
