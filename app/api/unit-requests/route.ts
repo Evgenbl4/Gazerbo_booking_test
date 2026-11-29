@@ -58,7 +58,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ requests: [] });
     }
 
-    // Находим помещения, к которым текущий пользователь уже привязан
     const { data: memberships, error: membershipsError } =
       await supabaseAdmin
         .from("unit_members")
@@ -76,7 +75,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ requests: [] });
     }
 
-    // Находим ожидающие подтверждения заявки на эти помещения
     const { data: pendingRequests, error: pendingError } =
       await supabaseAdmin
         .from("unit_members")
@@ -188,7 +186,7 @@ export async function POST(request: NextRequest) {
     const { data: pendingRequest, error: pendingError } =
       await supabaseAdmin
         .from("unit_members")
-        .select("id, unit_id, status")
+        .select("id, unit_id, telegram_user_id, status")
         .eq("id", requestId)
         .eq("status", "pending")
         .maybeSingle();
@@ -204,7 +202,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Проверяем, что текущий пользователь уже является жильцом этого помещения
+    // Проверяем, что текущий пользователь является жильцом помещения
     const { data: activeMembership, error: membershipError } =
       await supabaseAdmin
         .from("unit_members")
@@ -225,6 +223,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Получаем сведения о помещении
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from("units")
+      .select("unit_type, unit_number")
+      .eq("id", pendingRequest.unit_id)
+      .maybeSingle();
+
+    if (unitError) {
+      throw unitError;
+    }
+
+    if (!unit) {
+      return NextResponse.json(
+        { error: "Помещение не найдено" },
+        { status: 404 }
+      );
+    }
+
     if (action === "approve") {
       const { error: updateError } = await supabaseAdmin
         .from("unit_members")
@@ -236,12 +252,33 @@ export async function POST(request: NextRequest) {
         throw updateError;
       }
 
+      // Записываем подтверждение в журнал
+      const { error: logError } = await supabaseAdmin
+        .from("logs")
+        .insert({
+          actor_type: "resident",
+          telegram_user_id: currentUser.id,
+          unit_id: pendingRequest.unit_id,
+          action: "unit_member_approved",
+          details: {
+            approvedTelegramUserId: pendingRequest.telegram_user_id,
+            membershipId: pendingRequest.id,
+            unitType: unit.unit_type,
+            unitNumber: unit.unit_number,
+          },
+        });
+
+      if (logError) {
+        console.error("Ошибка записи подтверждения в журнал:", logError);
+      }
+
       return NextResponse.json({
         success: true,
         message: "Заявка подтверждена",
       });
     }
 
+    // Отклоняем заявку
     const { error: deleteError } = await supabaseAdmin
       .from("unit_members")
       .delete()
@@ -250,6 +287,26 @@ export async function POST(request: NextRequest) {
 
     if (deleteError) {
       throw deleteError;
+    }
+
+    // Записываем отклонение в журнал
+    const { error: logError } = await supabaseAdmin
+      .from("logs")
+      .insert({
+        actor_type: "resident",
+        telegram_user_id: currentUser.id,
+        unit_id: pendingRequest.unit_id,
+        action: "unit_member_request_rejected",
+        details: {
+          rejectedTelegramUserId: pendingRequest.telegram_user_id,
+          membershipId: pendingRequest.id,
+          unitType: unit.unit_type,
+          unitNumber: unit.unit_number,
+        },
+      });
+
+    if (logError) {
+      console.error("Ошибка записи отклонения в журнал:", logError);
     }
 
     return NextResponse.json({

@@ -55,7 +55,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Находим активное помещение текущего пользователя
     const { data: membership, error: membershipError } =
       await supabaseAdmin
         .from("unit_members")
@@ -75,7 +74,6 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Получаем остальных активных участников этого помещения
     const { data: otherMembers, error: membersError } =
       await supabaseAdmin
         .from("unit_members")
@@ -145,7 +143,6 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Проверяем помещение текущего пользователя
     const { data: membership, error: membershipError } =
       await supabaseAdmin
         .from("unit_members")
@@ -165,7 +162,6 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Находим участника, которого требуется удалить
     const { data: targetMember, error: targetError } =
       await supabaseAdmin
         .from("unit_members")
@@ -199,7 +195,34 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Удаляем привязку другого участника
+    // Получаем данные помещения для журнала
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from("units")
+      .select("unit_type, unit_number")
+      .eq("id", membership.unit_id)
+      .maybeSingle();
+
+    if (unitError) {
+      throw unitError;
+    }
+
+    if (!unit) {
+      throw new Error("Помещение не найдено");
+    }
+
+    // Получаем имя удаляемого участника
+    const { data: removedUser, error: removedUserError } =
+      await supabaseAdmin
+        .from("telegram_users")
+        .select("first_name")
+        .eq("id", targetMember.telegram_user_id)
+        .maybeSingle();
+
+    if (removedUserError) {
+      throw removedUserError;
+    }
+
+    // Удаляем привязку
     const { error: deleteError } = await supabaseAdmin
       .from("unit_members")
       .delete()
@@ -209,6 +232,26 @@ export async function DELETE(request: NextRequest) {
 
     if (deleteError) {
       throw deleteError;
+    }
+
+    // Записываем удаление в журнал
+    const { error: logError } = await supabaseAdmin
+      .from("logs")
+      .insert({
+        actor_type: "resident",
+        telegram_user_id: currentUser.id,
+        unit_id: membership.unit_id,
+        action: "unit_member_removed",
+        details: {
+          removedTelegramUserId: targetMember.telegram_user_id,
+          removedFirstName: removedUser?.first_name ?? "Жилец",
+          unitType: unit.unit_type,
+          unitNumber: unit.unit_number,
+        },
+      });
+
+    if (logError) {
+      console.error("Ошибка записи удаления в журнал:", logError);
     }
 
     return NextResponse.json({
