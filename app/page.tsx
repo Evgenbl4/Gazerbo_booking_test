@@ -91,6 +91,7 @@ export default function Home() {
 
   const [initData, setInitData] = useState("");
   const [telegramReady, setTelegramReady] = useState(false);
+  const [telegramChecking, setTelegramChecking] = useState(true);
 
   const [unitType, setUnitType] = useState("flat");
   const [unitNumber, setUnitNumber] = useState("1");
@@ -146,20 +147,37 @@ export default function Home() {
     };
   }, [todayKey, lastDate]);
 
-  // Регистрация пользователя Telegram
+  // Ожидание и регистрация пользователя Telegram
   useEffect(() => {
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
     async function registerTelegramUser() {
       const telegram = window.Telegram?.WebApp;
+      const data = telegram?.initData;
 
-      if (!telegram?.initData) {
-        console.log("Приложение открыто не через Telegram");
+      if (!telegram || !data) {
+        attempts += 1;
+
+        if (attempts < 50 && !cancelled) {
+          timer = setTimeout(registerTelegramUser, 200);
+        } else if (!cancelled) {
+          setTelegramChecking(false);
+          console.error(
+            "Telegram WebApp не передал initData после ожидания."
+          );
+        }
+
         return;
       }
+
+      if (cancelled) return;
 
       telegram.ready();
       telegram.expand();
 
-      setInitData(telegram.initData);
+      setInitData(data);
 
       try {
         const response = await fetch("/api/telegram", {
@@ -168,32 +186,53 @@ export default function Home() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            initData: telegram.initData,
+            initData: data,
           }),
         });
 
         const result = await response.json();
 
         if (!response.ok || !result.success) {
-          console.error("Ошибка регистрации:", result.error);
-          setTelegramReady(false);
+          console.error("Ошибка регистрации Telegram:", result.error);
+
+          if (!cancelled) {
+            setTelegramReady(false);
+            setTelegramChecking(false);
+          }
+
           return;
         }
 
-        setTelegramReady(true);
-        console.log("Пользователь Telegram зарегистрирован");
+        if (!cancelled) {
+          setTelegramReady(true);
+          setTelegramChecking(false);
+          console.log("Пользователь Telegram зарегистрирован");
+        }
       } catch (error) {
-        console.error("Не удалось связаться с сервером:", error);
+        console.error("Ошибка связи с сервером:", error);
+
+        if (!cancelled) {
+          setTelegramReady(false);
+          setTelegramChecking(false);
+        }
       }
     }
 
     registerTelegramUser();
+
+    return () => {
+      cancelled = true;
+
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
   }, []);
 
   // Привязка помещения
   async function connectUnit() {
     if (!initData || !telegramReady) {
-      setUnitMessage("Сначала откройте приложение через Telegram.");
+      setUnitMessage("Не удалось подключиться к Telegram. Попробуйте открыть приложение заново.");
       return;
     }
 
@@ -300,9 +339,21 @@ export default function Home() {
               Укажите квартиру или апартамент, к которому относится ваш аккаунт.
             </p>
 
-            {!telegramReady && (
+            {telegramChecking && (
+              <p className="mt-3 rounded-xl bg-white p-3 text-sm text-blue-800">
+                Подключаемся к Telegram...
+              </p>
+            )}
+
+            {!telegramReady && !telegramChecking && (
               <p className="mt-3 rounded-xl bg-white p-3 text-sm text-amber-800">
-                Откройте приложение через Telegram, чтобы привязать помещение.
+                Не удалось получить данные Telegram. Закройте приложение и откройте его снова через кнопку бота.
+              </p>
+            )}
+
+            {telegramReady && (
+              <p className="mt-3 rounded-xl bg-white p-3 text-sm text-green-800">
+                Telegram подключён. Можно привязать помещение.
               </p>
             )}
 
