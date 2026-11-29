@@ -307,30 +307,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // После успешного бронирования получаем его запись из базы
-const { data: savedBooking, error: savedBookingError } =
-  await supabaseAdmin
-    .from("bookings")
-    .select("id, booking_date, start_time, end_time, gazebo_number")
-    .eq("unit_id", membership.unit_id)
-    .eq("booking_date", bookingDate)
-    .eq("gazebo_number", gazeboNumber)
-    .eq("status", "active")
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    // Записываем действие жильца в журнал
+const bookingId = data?.booking_id;
 
-if (savedBookingError) {
-  console.error(
-    "Не удалось получить созданную бронь для журнала:",
-    savedBookingError
-  );
-} else if (!savedBooking) {
-  console.error(
-    "Бронь создана, но не найдена для записи в журнал."
-  );
-} else {
-  // Записываем действие жильца в журнал
+if (bookingId) {
   const { error: logError } = await supabaseAdmin
     .from("logs")
     .insert({
@@ -338,11 +318,11 @@ if (savedBookingError) {
       telegram_user_id: telegramUser.id,
       unit_id: membership.unit_id,
       action: "booking_created",
-      booking_id: savedBooking.id,
-      gazebo_number: savedBooking.gazebo_number,
-      booking_date: savedBooking.booking_date,
-      start_time: savedBooking.start_time,
-      end_time: savedBooking.end_time,
+      booking_id: bookingId,
+      gazebo_number: gazeboNumber,
+      booking_date: bookingDate,
+      start_time: startTime,
+      end_time: data.end_time,
       details: {
         duration_hours: durationHours,
       },
@@ -353,7 +333,11 @@ if (savedBookingError) {
       "Ошибка записи создания бронирования в журнал:",
       logError
     );
+  } else {
+    console.log("Бронирование успешно записано в журнал:", bookingId);
   }
+} else {
+  console.error("RPC не вернул booking_id:", data);
 }
 
     return NextResponse.json({
