@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 
 import { useEffect, useState } from "react";
 
@@ -823,12 +824,12 @@ export default function Home() {
           {/* Основная часть приложения */}
           {platformReady && !(isTelegram && groupAccessDenied) && (
             <>
-              <a
+              <Link
                 href="/profile"
                 className="mb-3 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
               >
                 👤 Мой профиль
-              </a>
+              </Link>
 
               {isTelegram && isAdmin && (
                 <a
@@ -967,12 +968,12 @@ export default function Home() {
                       Бронирование станет доступно после подтверждения.
                     </p>
 
-                    <a
+                    <Link
                       href="/profile"
                       className="mt-5 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
                     >
                       Мой профиль
-                    </a>
+                    </Link>
                   </div>
                 )}
 
