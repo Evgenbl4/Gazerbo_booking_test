@@ -2,6 +2,43 @@ import { NextRequest, NextResponse } from "next/server";
 import { parse, validate } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
 
+const NOTIFICATION_ADMIN_ID = "104613886";
+
+// Отправка уведомления создателю
+async function sendAdminNotification(message: string) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен TELEGRAM_BOT_TOKEN");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: NOTIFICATION_ADMIN_ID,
+          text: message,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error("Не удалось отправить уведомление:", result);
+    }
+  } catch (error) {
+    console.error("Ошибка отправки уведомления:", error);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -103,8 +140,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Отменяем бронирование через защищённую функцию Supabase.
-    // Функция проверяет право пользователя на отмену.
+    // Отменяем бронирование через защищённую функцию Supabase
     const { data, error: cancelError } =
       await supabaseAdmin.rpc("cancel_gazebo_booking", {
         p_telegram_user_id: telegramId,
@@ -123,6 +159,18 @@ export async function POST(request: NextRequest) {
         },
         { status: 400 }
       );
+    }
+
+    // Получаем номер помещения
+    const { data: unit, error: unitError } =
+      await supabaseAdmin
+        .from("units")
+        .select("unit_type, unit_number")
+        .eq("id", booking.unit_id)
+        .single();
+
+    if (unitError || !unit) {
+      console.error("Не удалось получить помещение:", unitError);
     }
 
     // Записываем отмену жильца в журнал
@@ -148,12 +196,33 @@ export async function POST(request: NextRequest) {
         "Ошибка записи отмены бронирования в журнал:",
         logError
       );
-    } else {
-      console.log(
-        "Отмена бронирования записана в журнал:",
-        booking.id
-      );
     }
+
+    // Формируем уведомление
+    const firstName = telegramData.user.first_name || "Не указано";
+    const lastName = telegramData.user.last_name || "";
+    const username = telegramData.user.username
+      ? `@${telegramData.user.username}`
+      : "не указан";
+
+    const unitName =
+      unit?.unit_type === "flat"
+        ? "Квартира"
+        : "Апартаменты";
+
+    const message = [
+      "❌ <b>БРОНИРОВАНИЕ ОТМЕНЕНО</b>",
+      "",
+      `👤 Пользователь: ${firstName} ${lastName}`.trim(),
+      `🔹 Telegram: ${username}`,
+      `🏠 Помещение: ${unit ? `${unitName} №${unit.unit_number}` : "не определено"}`,
+      `🌿 Беседка №${booking.gazebo_number}`,
+      `📆 Дата: ${booking.booking_date}`,
+      `🕒 Время: ${booking.start_time.slice(0, 5)}–${booking.end_time.slice(0, 5)}`,
+    ].join("\n");
+
+    // Уведомление не влияет на успешную отмену
+    await sendAdminNotification(message);
 
     return NextResponse.json({
       success: true,

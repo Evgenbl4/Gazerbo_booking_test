@@ -3,6 +3,44 @@ import { parse, validate } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
 import { checkTelegramGroupMembership } from "@/app/lib/telegram-group";
 
+// Telegram ID создателя проекта — получатель уведомлений
+const NOTIFICATION_ADMIN_ID = "104613886";
+
+// Отправка уведомления создателю
+async function sendAdminNotification(message: string) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен TELEGRAM_BOT_TOKEN");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: NOTIFICATION_ADMIN_ID,
+          text: message,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error("Не удалось отправить уведомление:", result);
+    }
+  } catch (error) {
+    console.error("Ошибка отправки уведомления:", error);
+  }
+}
+
 // Получение бронирований и закрытий для календаря
 export async function GET(request: NextRequest) {
   try {
@@ -21,7 +59,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Загружаем активные бронирования
     const { data: bookings, error: bookingsError } =
       await supabaseAdmin
         .from("bookings")
@@ -46,7 +83,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Загружаем закрытия беседок
     const { data: blocks, error: blocksError } =
       await supabaseAdmin
         .from("gazebo_blocks")
@@ -70,7 +106,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Получаем номера помещений
     const unitIds = [
       ...new Set((bookings ?? []).map((booking) => booking.unit_id)),
     ];
@@ -103,7 +138,6 @@ export async function GET(request: NextRequest) {
       units = unitsData ?? [];
     }
 
-    // Формируем список бронирований
     const result = (bookings ?? []).map((booking) => {
       const unit = units.find(
         (item) => item.id === booking.unit_id
@@ -120,7 +154,6 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    // Возвращаем бронирования и закрытия
     return NextResponse.json({
       success: true,
       bookings: result,
@@ -313,6 +346,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Получаем информацию о помещении
+    const { data: unit, error: unitError } =
+      await supabaseAdmin
+        .from("units")
+        .select("unit_type, unit_number")
+        .eq("id", membership.unit_id)
+        .single();
+
+    if (unitError || !unit) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не удалось определить номер помещения.",
+        },
+        { status: 500 }
+      );
+    }
+
     // Создаём бронирование через Supabase RPC
     const { data, error: bookingError } =
       await supabaseAdmin.rpc("create_gazebo_booking", {
@@ -338,7 +389,37 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Запись в logs выполняется автоматически триггером Supabase
+    // Рассчитываем время окончания
+    const [hours, minutes] = startTime.split(":").map(Number);
+    const endMinutes = hours * 60 + minutes + durationHours * 60;
+
+    const endTime = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(
+      endMinutes % 60
+    ).padStart(2, "0")}`;
+
+    const unitName =
+      unit.unit_type === "flat" ? "Квартира" : "Апартаменты";
+
+    const firstName = telegramData.user.first_name || "Не указано";
+    const lastName = telegramData.user.last_name || "";
+    const username = telegramData.user.username
+      ? `@${telegramData.user.username}`
+      : "не указан";
+
+    const message = [
+      "📅 <b>НОВОЕ БРОНИРОВАНИЕ!</b>",
+      "",
+      `👤 Пользователь: ${firstName} ${lastName}`.trim(),
+      `🔹 Telegram: ${username}`,
+      `🏠 Помещение: ${unitName} №${unit.unit_number}`,
+      `🌿 Беседка №${gazeboNumber}`,
+      `📆 Дата: ${bookingDate}`,
+      `🕒 Время: ${startTime}–${endTime}`,
+    ].join("\n");
+
+    // Уведомление не должно влиять на успешное создание брони
+    await sendAdminNotification(message);
+
     return NextResponse.json({
       success: true,
       booking: data,
