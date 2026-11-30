@@ -632,33 +632,43 @@ export default function Home() {
     const isCancelling = cancellingBookingId === booking.id;
 
     return (
-      <div className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3">
-        <p className="text-sm font-bold text-red-900">
-          Отменить эту бронь?
+      <div className="mt-3 w-full rounded-xl border-2 border-red-300 bg-red-50 p-4">
+        <p className="text-base font-bold text-red-900">
+          Вы действительно хотите отменить эту бронь?
         </p>
 
-        <p className="mt-1 text-xs text-red-800">
-          {formatBookingDate(booking.booking_date)},{" "}
-          {booking.start_time.slice(0, 5)}–{booking.end_time.slice(0, 5)}
-        </p>
+        <div className="mt-2 rounded-lg bg-white p-3">
+          <p className="font-bold text-slate-900">
+            {formatBookingDate(booking.booking_date)}
+          </p>
 
-        <div className="mt-3 grid grid-cols-2 gap-2">
+          <p className="mt-1 text-sm font-semibold text-slate-800">
+            {booking.start_time.slice(0, 5)}–
+            {booking.end_time.slice(0, 5)}
+          </p>
+
+          <p className="mt-1 text-sm font-semibold text-green-800">
+            Беседка №{booking.gazebo_number}
+          </p>
+        </div>
+
+        <div className="mt-3 flex w-full flex-col gap-2 sm:flex-row">
           <button
             type="button"
             disabled={cancellingBookingId !== null}
             onClick={() => setBookingToCancel(null)}
-            className="rounded-lg border border-slate-300 bg-white px-2 py-3 text-sm font-bold text-slate-800 disabled:opacity-50"
+            className="min-h-12 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-800 disabled:opacity-50"
           >
-            Оставить бронь
+            Нет, оставить бронь
           </button>
 
           <button
             type="button"
             disabled={cancellingBookingId !== null}
             onClick={() => cancelBooking(booking)}
-            className="rounded-lg bg-red-700 px-2 py-3 text-sm font-bold text-white disabled:opacity-50"
+            className="min-h-12 w-full rounded-lg bg-red-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-50"
           >
-            {isCancelling ? "Отменяем..." : "Отменить бронь"}
+            {isCancelling ? "Отменяем..." : "Да, отменить бронь"}
           </button>
         </div>
       </div>
@@ -1103,7 +1113,8 @@ export default function Home() {
                                     </p>
 
                                     <p className="mt-1 text-sm font-semibold text-slate-800">
-                                      {booking.start_time.slice(0, 5)}–{booking.end_time.slice(0, 5)}
+                                      {booking.start_time.slice(0, 5)}–
+                                      {booking.end_time.slice(0, 5)}
                                     </p>
 
                                     <p className="mt-1 text-sm text-green-800">
@@ -1207,132 +1218,146 @@ export default function Home() {
                           {Array.from(
                             { length: 13 },
                             (_, index) => index + 10
-                          ).map((hour) => (
-                            <div
-                              key={hour}
-                              className="rounded-xl border border-slate-200 bg-slate-50 p-2"
-                            >
-                              <div className="mb-2 text-center text-sm font-bold text-slate-800">
-                                {String(hour).padStart(2, "0")}:00
-                              </div>
+                          ).map((hour) => {
+                            const calendarCancelBooking =
+                              bookingToCancel &&
+                              cancelSource === "calendar" &&
+                              bookingToCancel.booking_date === selectedDate &&
+                              hourFromTime(bookingToCancel.start_time) <= hour &&
+                              hourFromTime(bookingToCancel.end_time) > hour
+                                ? bookingToCancel
+                                : null;
 
-                              <div className="grid grid-cols-2 gap-2">
-                                {[1, 2].map((gazeboNumber) => {
-                                  const booking = getGazeboHourBooking(
-                                    gazeboNumber,
-                                    hour
-                                  );
+                            return (
+                              <div
+                                key={hour}
+                                className="rounded-xl border border-slate-200 bg-slate-50 p-2"
+                              >
+                                <div className="mb-2 text-center text-sm font-bold text-slate-800">
+                                  {String(hour).padStart(2, "0")}:00
+                                </div>
 
-                                  const block = getGazeboHourBlock(
-                                    gazeboNumber,
-                                    hour
-                                  );
+                                <div className="grid grid-cols-2 gap-2">
+                                  {[1, 2].map((gazeboNumber) => {
+                                    const booking = getGazeboHourBooking(
+                                      gazeboNumber,
+                                      hour
+                                    );
 
-                                  const isBlocked = Boolean(block);
-                                  const available = !booking && !block;
+                                    const block = getGazeboHourBlock(
+                                      gazeboNumber,
+                                      hour
+                                    );
 
-                                  const myBooking =
-                                    booking !== undefined &&
-                                    booking !== null &&
-                                    isMyBooking(booking);
+                                    const isBlocked = Boolean(block);
+                                    const available = !booking && !block;
 
-                                  const active =
-                                    selectedStart === hour &&
-                                    selectedGazebo === gazeboNumber;
+                                    const myBooking =
+                                      booking !== undefined &&
+                                      booking !== null &&
+                                      isMyBooking(booking);
 
-                                  const isCancelling =
-                                    booking !== undefined &&
-                                    booking !== null &&
-                                    cancellingBookingId === booking.id;
+                                    const active =
+                                      selectedStart === hour &&
+                                      selectedGazebo === gazeboNumber;
 
-                                  const isAwaitingCancel =
-                                    bookingToCancel?.id === booking?.id &&
-                                    cancelSource === "calendar";
+                                    const isCancelling =
+                                      booking !== undefined &&
+                                      booking !== null &&
+                                      cancellingBookingId === booking.id;
 
-                                  return (
-                                    <div key={gazeboNumber}>
-                                      <button
-                                        type="button"
-                                        disabled={
-                                          (!available && !myBooking) ||
-                                          isCancelling ||
-                                          cancellingBookingId !== null
-                                        }
-                                        onClick={() => {
-                                          if (booking && myBooking) {
-                                            if (isAwaitingCancel) {
-                                              setBookingToCancel(null);
-                                            } else {
-                                              openCancelConfirmation(
-                                                booking,
-                                                "calendar"
-                                              );
+                                    const isAwaitingCancel =
+                                      bookingToCancel?.id === booking?.id &&
+                                      cancelSource === "calendar";
+
+                                    return (
+                                      <div key={gazeboNumber}>
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            (!available && !myBooking) ||
+                                            isCancelling ||
+                                            cancellingBookingId !== null
+                                          }
+                                          onClick={() => {
+                                            if (booking && myBooking) {
+                                              if (isAwaitingCancel) {
+                                                setBookingToCancel(null);
+                                              } else {
+                                                openCancelConfirmation(
+                                                  booking,
+                                                  "calendar"
+                                                );
+                                              }
+                                              return;
                                             }
-                                            return;
-                                          }
 
-                                          if (!available) {
-                                            return;
-                                          }
+                                            if (!available) {
+                                              return;
+                                            }
 
-                                          setBookingToCancel(null);
-                                          setSelectedStart(hour);
-                                          setSelectedGazebo(gazeboNumber);
-                                          setDuration(1);
-                                          setMessage("");
-                                        }}
-                                        className={`min-h-16 w-full rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
-                                          isBlocked
-                                            ? "cursor-not-allowed border-slate-400 bg-slate-300 text-slate-900"
-                                            : booking && !myBooking
-                                              ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
-                                              : myBooking
-                                                ? isAwaitingCancel
-                                                  ? "border-red-600 bg-red-200 text-red-950 ring-2 ring-red-500"
-                                                  : "border-red-300 bg-red-50 text-red-900"
-                                                : active
-                                                  ? "border-green-800 bg-green-800 text-white"
-                                                  : "border-green-300 bg-green-50 text-green-950"
-                                        }`}
-                                      >
-                                        <span className="block">
-                                          Беседка №{gazeboNumber}
-                                        </span>
-
-                                        <span className="mt-1 block text-xs font-medium">
-                                          {isCancelling
-                                            ? "Отменяем..."
-                                            : isBlocked
-                                              ? "Закрыто"
-                                              : booking
-                                                ? myBooking
+                                            setBookingToCancel(null);
+                                            setSelectedStart(hour);
+                                            setSelectedGazebo(gazeboNumber);
+                                            setDuration(1);
+                                            setMessage("");
+                                          }}
+                                          className={`min-h-16 w-full rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
+                                            isBlocked
+                                              ? "cursor-not-allowed border-slate-400 bg-slate-300 text-slate-900"
+                                              : booking && !myBooking
+                                                ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
+                                                : myBooking
                                                   ? isAwaitingCancel
-                                                    ? "Подтвердите отмену ниже"
-                                                    : "Моя бронь — нажмите для отмены"
-                                                  : getBookingLabel(booking)
-                                                : active
-                                                  ? "Выбрана"
-                                                  : "Свободна"}
-                                        </span>
-
-                                        {isBlocked && block?.reason && (
-                                          <span className="mt-1 block text-xs font-normal">
-                                            {block.reason}
+                                                    ? "border-red-600 bg-red-200 text-red-950 ring-2 ring-red-500"
+                                                    : "border-red-300 bg-red-50 text-red-900"
+                                                  : active
+                                                    ? "border-green-800 bg-green-800 text-white"
+                                                    : "border-green-300 bg-green-50 text-green-950"
+                                          }`}
+                                        >
+                                          <span className="block">
+                                            Беседка №{gazeboNumber}
                                           </span>
-                                        )}
-                                      </button>
 
-                                      {/* Подтверждение прямо под нужной беседкой */}
-                                      {booking &&
-                                        myBooking &&
-                                        isAwaitingCancel &&
-                                        renderCancelConfirmation(booking)}
-                                    </div>
-                                  );
-                                })}
+                                          <span className="mt-1 block text-xs font-medium">
+                                            {isCancelling
+                                              ? "Отменяем..."
+                                              : isBlocked
+                                                ? "Закрыто"
+                                                : booking
+                                                  ? myBooking
+                                                    ? isAwaitingCancel
+                                                      ? "Подтвердите отмену ниже"
+                                                      : "Моя бронь — нажмите для отмены"
+                                                    : getBookingLabel(booking)
+                                                  : active
+                                                    ? "Выбрана"
+                                                    : "Свободна"}
+                                          </span>
+
+                                          {isBlocked && block?.reason && (
+                                            <span className="mt-1 block text-xs font-normal">
+                                              {block.reason}
+                                            </span>
+                                          )}
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                {/* Подтверждение под обеими колонками */}
+                                {calendarCancelBooking && (
+                                  <div className="mt-2 w-full">
+                                    {renderCancelConfirmation(
+                                      calendarCancelBooking
+                                    )}
+                                  </div>
+                                )}
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
