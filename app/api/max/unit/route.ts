@@ -4,68 +4,83 @@ import { validateMaxInitData } from "@/app/lib/max-auth";
 
 export const runtime = "nodejs";
 
+// Проверка MAX-пользователя.
+async function getMaxUser(initData: unknown) {
+  if (typeof initData !== "string" || !initData) {
+    return null;
+  }
+
+  const maxData = validateMaxInitData(initData);
+
+  const { data: user, error } = await supabaseAdmin
+    .from("max_users")
+    .select("id, max_id, first_name, last_name, username")
+    .eq("max_id", String(maxData.id))
+    .maybeSingle();
+
+  if (error) {
+    console.error("MAX user lookup error:", error);
+    throw error;
+  }
+
+  if (!user) {
+    return null;
+  }
+
+  return user;
+}
+
+// Запись события в общий журнал.
+async function writeMaxUnitLog(params: {
+  maxUserId: number;
+  unitId: number;
+  action: string;
+  details?: Record<string, unknown>;
+}) {
+  const { error } = await supabaseAdmin.from("logs").insert({
+    actor_type: "resident",
+    max_user_id: params.maxUserId,
+    unit_id: params.unitId,
+    action: params.action,
+    details: {
+      ...params.details,
+      source: "max",
+    },
+  });
+
+  if (error) {
+    console.error("MAX unit log error:", error);
+    throw error;
+  }
+}
+
+// Проверка текущей привязки MAX.
 export async function GET(request: NextRequest) {
   try {
     const initData = request.nextUrl.searchParams.get("initData");
 
-    if (!initData) {
-      return NextResponse.json(
-        { success: false, error: "Отсутствуют данные авторизации MAX" },
-        { status: 400 }
-      );
-    }
-
-    // Проверяем подлинность данных MAX
-    const maxUser = validateMaxInitData(initData);
-
-    // Находим пользователя в базе
-    const { data: user, error: userError } = await supabaseAdmin
-      .from("max_users")
-      .select("id, max_id, first_name, last_name, username")
-      .eq("max_id", String(maxUser.id))
-      .maybeSingle();
-
-    if (userError) {
-      console.error("MAX user lookup error:", userError);
-
-      return NextResponse.json(
-        { success: false, error: "Не удалось найти пользователя MAX" },
-        { status: 500 }
-      );
-    }
+    const user = await getMaxUser(initData);
 
     if (!user) {
       return NextResponse.json(
-        { success: false, error: "Пользователь MAX не зарегистрирован" },
-        { status: 404 }
+        {
+          success: false,
+          error: "Не удалось проверить пользователя MAX",
+        },
+        { status: 401 }
       );
     }
 
-    // Ищем активную привязку или ожидающую подтверждения заявку
-    const { data: membership, error: membershipError } =
-      await supabaseAdmin
-        .from("max_unit_members")
-        .select(`
-          id,
-          status,
-          unit_id,
-          created_at,
-          units (
-            unit_type,
-            unit_number
-          )
-        `)
-        .eq("max_user_id", user.id)
-        .in("status", ["active", "pending"])
-        .maybeSingle();
+    const { data: membership, error } = await supabaseAdmin
+      .from("max_unit_members")
+      .select("id, unit_id, status, created_at")
+      .eq("max_user_id", user.id)
+      .in("status", ["active", "pending"])
+      .maybeSingle();
 
-    if (membershipError) {
-      console.error("MAX membership lookup error:", membershipError);
-
-      return NextResponse.json(
-        { success: false, error: "Не удалось получить привязку помещения" },
-        { status: 500 }
-      );
+    if (error) {
+      console.error("MAX membership lookup error:", error);
+      throw error;
     }
 
     if (!membership) {
@@ -76,9 +91,15 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const unit = Array.isArray(membership.units)
-      ? membership.units[0]
-      : membership.units;
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from("units")
+      .select("unit_type, unit_number")
+      .eq("id", membership.unit_id)
+      .single();
+
+    if (unitError || !unit) {
+      throw unitError || new Error("Помещение не найдено");
+    }
 
     return NextResponse.json({
       success: true,
@@ -87,8 +108,8 @@ export async function GET(request: NextRequest) {
         id: membership.id,
         status: membership.status,
         unitId: membership.unit_id,
-        unitType: unit?.unit_type ?? null,
-        unitNumber: unit?.unit_number ?? null,
+        unitType: unit.unit_type,
+        unitNumber: unit.unit_number,
         createdAt: membership.created_at,
       },
     });
@@ -96,8 +117,354 @@ export async function GET(request: NextRequest) {
     console.error("MAX unit lookup error:", error);
 
     return NextResponse.json(
-      { success: false, error: "Не удалось проверить привязку MAX" },
-      { status: 401 }
+      {
+        success: false,
+        error: "Не удалось проверить привязку MAX",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+// Создание привязки MAX.
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json();
+
+    const { initData, unitType, unitNumber } = body;
+
+    if (
+      typeof initData !== "string" ||
+      !initData ||
+      !["flat", "apartment"].includes(unitType) ||
+      !Number.isInteger(Number(unitNumber)) ||
+      Number(unitNumber) < 1
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Проверьте выбранное помещение",
+        },
+        { status: 400 }
+      );
+    }
+
+    const number = Number(unitNumber);
+    const maxNumber = unitType === "flat" ? 136 : 56;
+
+    if (number > maxNumber) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Такого помещения не существует",
+        },
+        { status: 400 }
+      );
+    }
+
+    const user = await getMaxUser(initData);
+
+    if (!user) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не удалось проверить пользователя MAX",
+        },
+        { status: 401 }
+      );
+    }
+
+    // Находим помещение.
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from("units")
+      .select("id")
+      .eq("unit_type", unitType)
+      .eq("unit_number", number)
+      .single();
+
+    if (unitError || !unit) {
+      console.error("MAX unit lookup error:", unitError);
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Помещение не найдено",
+        },
+        { status: 404 }
+      );
+    }
+
+    // Проверяем существующую привязку MAX-аккаунта.
+    const { data: existing, error: existingError } =
+      await supabaseAdmin
+        .from("max_unit_members")
+        .select("id, status, unit_id")
+        .eq("max_user_id", user.id)
+        .in("status", ["active", "pending"])
+        .maybeSingle();
+
+    if (existingError) {
+      throw existingError;
+    }
+
+    if (existing) {
+      if (existing.unit_id === unit.id) {
+        return NextResponse.json({
+          success: true,
+          status: existing.status,
+          message:
+            existing.status === "active"
+              ? "Ваш аккаунт уже привязан к этому помещению"
+              : "Ваша заявка уже ожидает подтверждения",
+        });
+      }
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Ваш аккаунт уже связан с другим помещением",
+        },
+        { status: 409 }
+      );
+    }
+
+    // Считаем активные и ожидающие привязки Telegram.
+    const { count: telegramCount, error: telegramCountError } =
+      await supabaseAdmin
+        .from("unit_members")
+        .select("id", { count: "exact", head: true })
+        .eq("unit_id", unit.id)
+        .in("status", ["active", "pending"]);
+
+    if (telegramCountError) {
+      throw telegramCountError;
+    }
+
+    // Считаем активные и ожидающие привязки MAX.
+    const { count: maxCount, error: maxCountError } =
+      await supabaseAdmin
+        .from("max_unit_members")
+        .select("id", { count: "exact", head: true })
+        .eq("unit_id", unit.id)
+        .in("status", ["active", "pending"]);
+
+    if (maxCountError) {
+      throw maxCountError;
+    }
+
+    const totalCount =
+      (telegramCount ?? 0) + (maxCount ?? 0);
+
+    if (totalCount >= 2) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "К этому помещению уже привязаны два аккаунта",
+        },
+        { status: 409 }
+      );
+    }
+
+    const status = totalCount === 0 ? "active" : "pending";
+
+    // SQL-триггер дополнительно проверяет общий лимит.
+    const { data: inserted, error: insertError } =
+      await supabaseAdmin
+        .from("max_unit_members")
+        .insert({
+          unit_id: unit.id,
+          max_user_id: user.id,
+          status,
+        })
+        .select("id")
+        .single();
+
+    if (insertError) {
+      console.error("MAX binding insert error:", insertError);
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: insertError.message.includes("два аккаунта")
+            ? "К этому помещению уже привязаны два аккаунта"
+            : "Не удалось создать привязку. Возможно, аккаунт уже связан с другим помещением.",
+        },
+        { status: 409 }
+      );
+    }
+
+    await writeMaxUnitLog({
+      maxUserId: user.id,
+      unitId: unit.id,
+      action:
+        status === "active"
+          ? "unit_binding_created"
+          : "unit_binding_requested",
+      details: {
+        unitType,
+        unitNumber: number,
+        membershipStatus: status,
+        membershipId: inserted.id,
+      },
+    });
+
+    return NextResponse.json({
+      success: true,
+      status,
+      message:
+        status === "active"
+          ? "Помещение успешно привязано к вашему аккаунту"
+          : "Заявка отправлена. Ожидается подтверждение первого жильца",
+    });
+  } catch (error) {
+    console.error("MAX unit binding error:", error);
+
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Не удалось создать привязку MAX",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+// Отвязка текущего MAX-аккаунта.
+export async function DELETE(request: NextRequest) {
+  try {
+    const body = await request.json();
+
+    const user = await getMaxUser(body?.initData);
+
+    if (!user) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не удалось проверить пользователя MAX",
+        },
+        { status: 401 }
+      );
+    }
+
+    const { data: membership, error: membershipError } =
+      await supabaseAdmin
+        .from("max_unit_members")
+        .select("id, unit_id, status")
+        .eq("max_user_id", user.id)
+        .in("status", ["active", "pending"])
+        .maybeSingle();
+
+    if (membershipError) {
+      throw membershipError;
+    }
+
+    if (!membership) {
+      return NextResponse.json({
+        success: true,
+        message: "Ваш аккаунт уже не привязан к помещению",
+      });
+    }
+
+    if (membership.status === "active") {
+      // Проверяем ожидающие заявки Telegram.
+      const {
+        count: telegramPendingCount,
+        error: telegramPendingError,
+      } = await supabaseAdmin
+        .from("unit_members")
+        .select("id", { count: "exact", head: true })
+        .eq("unit_id", membership.unit_id)
+        .eq("status", "pending");
+
+      if (telegramPendingError) {
+        throw telegramPendingError;
+      }
+
+      // Проверяем ожидающие заявки MAX.
+      const { count: maxPendingCount, error: maxPendingError } =
+        await supabaseAdmin
+          .from("max_unit_members")
+          .select("id", { count: "exact", head: true })
+          .eq("unit_id", membership.unit_id)
+          .eq("status", "pending");
+
+      if (maxPendingError) {
+        throw maxPendingError;
+      }
+
+      const totalPending =
+        (telegramPendingCount ?? 0) + (maxPendingCount ?? 0);
+
+      if (totalPending > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Сначала подтвердите или отклоните ожидающую заявку второго жильца.",
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from("units")
+      .select("unit_type, unit_number")
+      .eq("id", membership.unit_id)
+      .single();
+
+    if (unitError || !unit) {
+      throw unitError || new Error("Помещение не найдено");
+    }
+
+    // Удаляем только собственную привязку.
+    const { data: deleted, error: deleteError } =
+      await supabaseAdmin
+        .from("max_unit_members")
+        .delete()
+        .eq("id", membership.id)
+        .eq("max_user_id", user.id)
+        .select("id");
+
+    if (deleteError) {
+      throw deleteError;
+    }
+
+    if (!deleted || deleted.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Привязка уже удалена или изменилась. Обновите страницу.",
+        },
+        { status: 409 }
+      );
+    }
+
+    await writeMaxUnitLog({
+      maxUserId: user.id,
+      unitId: membership.unit_id,
+      action: "unit_unbound",
+      details: {
+        unitType: unit.unit_type,
+        unitNumber: unit.unit_number,
+        previousStatus: membership.status,
+      },
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: "Ваш аккаунт отвязан от помещения",
+    });
+  } catch (error) {
+    console.error("MAX unit unbinding error:", error);
+
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Не удалось отвязать помещение MAX",
+      },
+      { status: 500 }
     );
   }
 }
