@@ -34,6 +34,7 @@ type Booking = {
   gazebo_number: number;
   unit_type?: "flat" | "apartment" | null;
   unit_number?: number | null;
+  status?: string;
 };
 
 type GazeboBlock = {
@@ -52,6 +53,8 @@ type Membership = {
   unitType: "flat" | "apartment";
   unitNumber: number;
 };
+
+type CancelSource = "list" | "calendar";
 
 function dateKey(date: Date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -76,6 +79,14 @@ function addDays(key: string, amount: number) {
   const date = dateFromKey(key);
   date.setUTCDate(date.getUTCDate() + amount);
   return date.toISOString().slice(0, 10);
+}
+
+function formatBookingDate(key: string) {
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    day: "numeric",
+    month: "long",
+  }).format(dateFromKey(key));
 }
 
 function hourFromTime(time: string) {
@@ -164,8 +175,8 @@ export default function Home() {
     null
   );
 
-  // Бронь, для которой пользователь открыл подтверждение отмены
   const [bookingToCancel, setBookingToCancel] = useState<Booking | null>(null);
+  const [cancelSource, setCancelSource] = useState<CancelSource>("calendar");
 
   const [platform, setPlatform] = useState<Platform | null>(null);
   const [initData, setInitData] = useState("");
@@ -345,8 +356,7 @@ export default function Home() {
     };
   }, []);
 
-  // Проверка прав администратора Telegram.
-  // В MAX пока не показываем админ-панель.
+  // Проверка прав администратора Telegram
   useEffect(() => {
     if (!isTelegram || !platformReady || !initData) return;
 
@@ -525,6 +535,33 @@ export default function Home() {
     );
   }
 
+  // Мои активные бронирования
+  const myActiveBookings = bookings
+    .filter((booking) => {
+      const isActive = !booking.status || booking.status === "active";
+
+      return isActive && isMyBooking(booking);
+    })
+    .sort((a, b) => {
+      const dateCompare = a.booking_date.localeCompare(b.booking_date);
+
+      if (dateCompare !== 0) return dateCompare;
+
+      return a.start_time.localeCompare(b.start_time);
+    });
+
+  // Открыть подтверждение отмены
+  function openCancelConfirmation(
+    booking: Booking,
+    source: CancelSource
+  ) {
+    setBookingToCancel(booking);
+    setCancelSource(source);
+    setSelectedStart(null);
+    setSelectedGazebo(null);
+    setMessage("");
+  }
+
   // Выполнение отмены после подтверждения пользователем
   async function cancelBooking(booking: Booking) {
     if (!initData || !isMyBooking(booking)) {
@@ -588,6 +625,44 @@ export default function Home() {
     } finally {
       setCancellingBookingId(null);
     }
+  }
+
+  // Блок подтверждения отмены
+  function renderCancelConfirmation(booking: Booking) {
+    const isCancelling = cancellingBookingId === booking.id;
+
+    return (
+      <div className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3">
+        <p className="text-sm font-bold text-red-900">
+          Отменить эту бронь?
+        </p>
+
+        <p className="mt-1 text-xs text-red-800">
+          {formatBookingDate(booking.booking_date)},{" "}
+          {booking.start_time.slice(0, 5)}–{booking.end_time.slice(0, 5)}
+        </p>
+
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={cancellingBookingId !== null}
+            onClick={() => setBookingToCancel(null)}
+            className="rounded-lg border border-slate-300 bg-white px-2 py-3 text-sm font-bold text-slate-800 disabled:opacity-50"
+          >
+            Оставить бронь
+          </button>
+
+          <button
+            type="button"
+            disabled={cancellingBookingId !== null}
+            onClick={() => cancelBooking(booking)}
+            className="rounded-lg bg-red-700 px-2 py-3 text-sm font-bold text-white disabled:opacity-50"
+          >
+            {isCancelling ? "Отменяем..." : "Отменить бронь"}
+          </button>
+        </div>
+      </div>
+    );
   }
 
   // Проверка свободного времени выбранной беседки
@@ -983,6 +1058,91 @@ export default function Home() {
                       </p>
                     </div>
 
+                    {/* Мои активные бронирования */}
+                    <section className="mb-7 rounded-2xl border border-green-300 bg-green-50 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="text-lg font-bold text-green-950">
+                          📋 Мои активные брони
+                        </h2>
+
+                        <span className="rounded-full bg-green-800 px-3 py-1 text-xs font-bold text-white">
+                          {myActiveBookings.length}
+                        </span>
+                      </div>
+
+                      {loading ? (
+                        <p className="mt-3 text-sm text-green-900">
+                          Загружаем ваши бронирования...
+                        </p>
+                      ) : myActiveBookings.length === 0 ? (
+                        <div className="mt-3 rounded-xl bg-white p-4 text-center">
+                          <p className="text-2xl">📅</p>
+                          <p className="mt-2 text-sm font-medium text-slate-700">
+                            У вас пока нет активных бронирований.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="mt-3 space-y-3">
+                          {myActiveBookings.map((booking) => {
+                            const isAwaitingCancel =
+                              bookingToCancel?.id === booking.id &&
+                              cancelSource === "list";
+
+                            const isCancelling =
+                              cancellingBookingId === booking.id;
+
+                            return (
+                              <div
+                                key={booking.id}
+                                className="rounded-xl border border-green-200 bg-white p-3"
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900">
+                                      {formatBookingDate(booking.booking_date)}
+                                    </p>
+
+                                    <p className="mt-1 text-sm font-semibold text-slate-800">
+                                      {booking.start_time.slice(0, 5)}–{booking.end_time.slice(0, 5)}
+                                    </p>
+
+                                    <p className="mt-1 text-sm text-green-800">
+                                      Беседка №{booking.gazebo_number}
+                                    </p>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={cancellingBookingId !== null}
+                                    onClick={() => {
+                                      if (isAwaitingCancel) {
+                                        setBookingToCancel(null);
+                                      } else {
+                                        openCancelConfirmation(
+                                          booking,
+                                          "list"
+                                        );
+                                      }
+                                    }}
+                                    className="shrink-0 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-800 disabled:opacity-50"
+                                  >
+                                    {isCancelling
+                                      ? "Отменяем..."
+                                      : isAwaitingCancel
+                                        ? "Закрыть"
+                                        : "Отменить"}
+                                  </button>
+                                </div>
+
+                                {isAwaitingCancel &&
+                                  renderCancelConfirmation(booking)}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+
                     <h2 className="mb-3 text-lg font-bold text-slate-900">
                       Выберите дату
                     </h2>
@@ -1086,76 +1246,88 @@ export default function Home() {
                                     cancellingBookingId === booking.id;
 
                                   const isAwaitingCancel =
-                                    bookingToCancel?.id === booking?.id;
+                                    bookingToCancel?.id === booking?.id &&
+                                    cancelSource === "calendar";
 
                                   return (
-                                    <button
-                                      key={gazeboNumber}
-                                      type="button"
-                                      disabled={
-                                        (!available && !myBooking) ||
-                                        isCancelling ||
-                                        cancellingBookingId !== null
-                                      }
-                                      onClick={() => {
-                                        if (booking && myBooking) {
-                                          setBookingToCancel(booking);
-                                          setSelectedStart(null);
-                                          setSelectedGazebo(null);
+                                    <div key={gazeboNumber}>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          (!available && !myBooking) ||
+                                          isCancelling ||
+                                          cancellingBookingId !== null
+                                        }
+                                        onClick={() => {
+                                          if (booking && myBooking) {
+                                            if (isAwaitingCancel) {
+                                              setBookingToCancel(null);
+                                            } else {
+                                              openCancelConfirmation(
+                                                booking,
+                                                "calendar"
+                                              );
+                                            }
+                                            return;
+                                          }
+
+                                          if (!available) {
+                                            return;
+                                          }
+
+                                          setBookingToCancel(null);
+                                          setSelectedStart(hour);
+                                          setSelectedGazebo(gazeboNumber);
+                                          setDuration(1);
                                           setMessage("");
-                                          return;
-                                        }
-
-                                        if (!available) {
-                                          return;
-                                        }
-
-                                        setBookingToCancel(null);
-                                        setSelectedStart(hour);
-                                        setSelectedGazebo(gazeboNumber);
-                                        setDuration(1);
-                                        setMessage("");
-                                      }}
-                                      className={`min-h-16 rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
-                                        isBlocked
-                                          ? "cursor-not-allowed border-slate-400 bg-slate-300 text-slate-900"
-                                          : booking && !myBooking
-                                            ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
-                                            : myBooking
-                                              ? isAwaitingCancel
-                                                ? "border-red-600 bg-red-200 text-red-950 ring-2 ring-red-500"
-                                                : "border-red-300 bg-red-50 text-red-900"
-                                              : active
-                                                ? "border-green-800 bg-green-800 text-white"
-                                                : "border-green-300 bg-green-50 text-green-950"
-                                      }`}
-                                    >
-                                      <span className="block">
-                                        Беседка №{gazeboNumber}
-                                      </span>
-
-                                      <span className="mt-1 block text-xs font-medium">
-                                        {isCancelling
-                                          ? "Отменяем..."
-                                          : isBlocked
-                                            ? "Закрыто"
-                                            : booking
-                                              ? myBooking
+                                        }}
+                                        className={`min-h-16 w-full rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
+                                          isBlocked
+                                            ? "cursor-not-allowed border-slate-400 bg-slate-300 text-slate-900"
+                                            : booking && !myBooking
+                                              ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
+                                              : myBooking
                                                 ? isAwaitingCancel
-                                                  ? "Ожидает отмены"
-                                                  : `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
-                                                : getBookingLabel(booking)
-                                              : active
-                                                ? "Выбрана"
-                                                : "Свободна"}
-                                      </span>
-
-                                      {isBlocked && block?.reason && (
-                                        <span className="mt-1 block text-xs font-normal">
-                                          {block.reason}
+                                                  ? "border-red-600 bg-red-200 text-red-950 ring-2 ring-red-500"
+                                                  : "border-red-300 bg-red-50 text-red-900"
+                                                : active
+                                                  ? "border-green-800 bg-green-800 text-white"
+                                                  : "border-green-300 bg-green-50 text-green-950"
+                                        }`}
+                                      >
+                                        <span className="block">
+                                          Беседка №{gazeboNumber}
                                         </span>
-                                      )}
-                                    </button>
+
+                                        <span className="mt-1 block text-xs font-medium">
+                                          {isCancelling
+                                            ? "Отменяем..."
+                                            : isBlocked
+                                              ? "Закрыто"
+                                              : booking
+                                                ? myBooking
+                                                  ? isAwaitingCancel
+                                                    ? "Подтвердите отмену ниже"
+                                                    : "Моя бронь — нажмите для отмены"
+                                                  : getBookingLabel(booking)
+                                                : active
+                                                  ? "Выбрана"
+                                                  : "Свободна"}
+                                        </span>
+
+                                        {isBlocked && block?.reason && (
+                                          <span className="mt-1 block text-xs font-normal">
+                                            {block.reason}
+                                          </span>
+                                        )}
+                                      </button>
+
+                                      {/* Подтверждение прямо под нужной беседкой */}
+                                      {booking &&
+                                        myBooking &&
+                                        isAwaitingCancel &&
+                                        renderCancelConfirmation(booking)}
+                                    </div>
                                   );
                                 })}
                               </div>
@@ -1183,7 +1355,7 @@ export default function Home() {
 
                       <span className="flex items-center gap-1">
                         <span className="h-3 w-3 rounded bg-red-100" />
-                        Ваша бронь — нажмите для отмены
+                        Ваша бронь
                       </span>
 
                       <span className="flex items-center gap-1">
@@ -1191,51 +1363,6 @@ export default function Home() {
                         Выбрано
                       </span>
                     </div>
-
-                    {/* Подтверждение отмены — встроено в страницу */}
-                    {bookingToCancel && (
-                      <section className="mt-5 rounded-2xl border-2 border-red-300 bg-red-50 p-4">
-                        <h3 className="text-lg font-bold text-red-900">
-                          Отменить бронирование?
-                        </h3>
-
-                        <p className="mt-2 text-sm leading-6 text-red-900">
-                          Беседка №{bookingToCancel.gazebo_number}
-                          <br />
-                          Дата: {bookingToCancel.booking_date}
-                          <br />
-                          Время:{" "}
-                          {bookingToCancel.start_time.slice(0, 5)} —{" "}
-                          {bookingToCancel.end_time.slice(0, 5)}
-                        </p>
-
-                        <p className="mt-2 text-sm text-red-800">
-                          Вы действительно хотите отменить эту бронь?
-                        </p>
-
-                        <div className="mt-4 grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            disabled={cancellingBookingId !== null}
-                            onClick={() => setBookingToCancel(null)}
-                            className="rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-800 disabled:opacity-50"
-                          >
-                            Нет, оставить
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={cancellingBookingId !== null}
-                            onClick={() => cancelBooking(bookingToCancel)}
-                            className="rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
-                          >
-                            {cancellingBookingId !== null
-                              ? "Отменяем..."
-                              : "Да, отменить"}
-                          </button>
-                        </div>
-                      </section>
-                    )}
 
                     {selectedStart !== null &&
                       selectedGazebo !== null &&
