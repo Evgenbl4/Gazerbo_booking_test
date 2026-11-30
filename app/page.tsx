@@ -1,6 +1,6 @@
 "use client";
-import Link from "next/link";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
 declare global {
@@ -163,6 +163,9 @@ export default function Home() {
   const [cancellingBookingId, setCancellingBookingId] = useState<number | null>(
     null
   );
+
+  // Бронь, для которой пользователь открыл подтверждение отмены
+  const [bookingToCancel, setBookingToCancel] = useState<Booking | null>(null);
 
   const [platform, setPlatform] = useState<Platform | null>(null);
   const [initData, setInitData] = useState("");
@@ -522,7 +525,7 @@ export default function Home() {
     );
   }
 
-  // Отмена бронирования
+  // Выполнение отмены после подтверждения пользователем
   async function cancelBooking(booking: Booking) {
     if (!initData || !isMyBooking(booking)) {
       setMessage("Вы можете отменить только бронирование своего помещения.");
@@ -533,34 +536,24 @@ export default function Home() {
       return;
     }
 
-    const confirmed = window.confirm(
-      `Отменить бронирование беседки №${booking.gazebo_number} на ${booking.booking_date} с ${booking.start_time.slice(
-        0,
-        5
-      )} до ${booking.end_time.slice(0, 5)}?`
-    );
-
-    if (!confirmed) {
-      return;
-    }
-
     setCancellingBookingId(booking.id);
     setMessage("");
 
     try {
-      const response = await fetch(
-        `${apiPrefix}/bookings/cancel`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            initData,
-            bookingId: booking.id,
-          }),
-        }
-      );
+      const cancelUrl = isMax
+        ? "/api/max/bookings/cancel"
+        : "/api/bookings/cancel";
+
+      const response = await fetch(cancelUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          bookingId: booking.id,
+        }),
+      });
 
       const result = await response.json();
 
@@ -570,6 +563,7 @@ export default function Home() {
         );
       }
 
+      setBookingToCancel(null);
       setSelectedStart(null);
       setSelectedGazebo(null);
       setDuration(1);
@@ -1006,6 +1000,7 @@ export default function Home() {
                               setSelectedDate(key);
                               setSelectedStart(null);
                               setSelectedGazebo(null);
+                              setBookingToCancel(null);
                               setMessage("");
                             }}
                             className={`rounded-xl py-3 text-center ${
@@ -1090,6 +1085,9 @@ export default function Home() {
                                     booking !== null &&
                                     cancellingBookingId === booking.id;
 
+                                  const isAwaitingCancel =
+                                    bookingToCancel?.id === booking?.id;
+
                                   return (
                                     <button
                                       key={gazeboNumber}
@@ -1101,7 +1099,10 @@ export default function Home() {
                                       }
                                       onClick={() => {
                                         if (booking && myBooking) {
-                                          cancelBooking(booking);
+                                          setBookingToCancel(booking);
+                                          setSelectedStart(null);
+                                          setSelectedGazebo(null);
+                                          setMessage("");
                                           return;
                                         }
 
@@ -1109,6 +1110,7 @@ export default function Home() {
                                           return;
                                         }
 
+                                        setBookingToCancel(null);
                                         setSelectedStart(hour);
                                         setSelectedGazebo(gazeboNumber);
                                         setDuration(1);
@@ -1120,7 +1122,9 @@ export default function Home() {
                                           : booking && !myBooking
                                             ? "cursor-not-allowed border-slate-300 bg-slate-300 text-slate-700"
                                             : myBooking
-                                              ? "border-red-300 bg-red-50 text-red-900"
+                                              ? isAwaitingCancel
+                                                ? "border-red-600 bg-red-200 text-red-950 ring-2 ring-red-500"
+                                                : "border-red-300 bg-red-50 text-red-900"
                                               : active
                                                 ? "border-green-800 bg-green-800 text-white"
                                                 : "border-green-300 bg-green-50 text-green-950"
@@ -1137,7 +1141,9 @@ export default function Home() {
                                             ? "Закрыто"
                                             : booking
                                               ? myBooking
-                                                ? `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
+                                                ? isAwaitingCancel
+                                                  ? "Ожидает отмены"
+                                                  : `${getBookingLabel(booking)} · Моя бронь — нажмите для отмены`
                                                 : getBookingLabel(booking)
                                               : active
                                                 ? "Выбрана"
@@ -1185,6 +1191,51 @@ export default function Home() {
                         Выбрано
                       </span>
                     </div>
+
+                    {/* Подтверждение отмены — встроено в страницу */}
+                    {bookingToCancel && (
+                      <section className="mt-5 rounded-2xl border-2 border-red-300 bg-red-50 p-4">
+                        <h3 className="text-lg font-bold text-red-900">
+                          Отменить бронирование?
+                        </h3>
+
+                        <p className="mt-2 text-sm leading-6 text-red-900">
+                          Беседка №{bookingToCancel.gazebo_number}
+                          <br />
+                          Дата: {bookingToCancel.booking_date}
+                          <br />
+                          Время:{" "}
+                          {bookingToCancel.start_time.slice(0, 5)} —{" "}
+                          {bookingToCancel.end_time.slice(0, 5)}
+                        </p>
+
+                        <p className="mt-2 text-sm text-red-800">
+                          Вы действительно хотите отменить эту бронь?
+                        </p>
+
+                        <div className="mt-4 grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={cancellingBookingId !== null}
+                            onClick={() => setBookingToCancel(null)}
+                            className="rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-800 disabled:opacity-50"
+                          >
+                            Нет, оставить
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={cancellingBookingId !== null}
+                            onClick={() => cancelBooking(bookingToCancel)}
+                            className="rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
+                          >
+                            {cancellingBookingId !== null
+                              ? "Отменяем..."
+                              : "Да, отменить"}
+                          </button>
+                        </div>
+                      </section>
+                    )}
 
                     {selectedStart !== null &&
                       selectedGazebo !== null &&
