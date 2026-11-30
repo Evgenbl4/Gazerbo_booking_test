@@ -4,9 +4,56 @@ import { supabaseAdmin } from "@/app/lib/supabase";
 
 export const runtime = "nodejs";
 
+const NOTIFICATION_ADMIN_ID = "104613886";
+
 type TelegramUser = {
   id: number;
 };
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function sendAdminNotification(message: string) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен TELEGRAM_BOT_TOKEN");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: NOTIFICATION_ADMIN_ID,
+          text: message,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error("Не удалось отправить уведомление:", result);
+    }
+  } catch (error) {
+    console.error("Ошибка отправки уведомления:", error);
+  }
+}
+
+function getUnitName(unitType: string, unitNumber: number) {
+  return `${unitType === "flat" ? "Квартира" : "Апартаменты"} №${unitNumber}`;
+}
 
 async function getTelegramUser(initData: unknown) {
   try {
@@ -27,7 +74,7 @@ async function getTelegramUser(initData: unknown) {
 
     const { data: currentUser, error } = await supabaseAdmin
       .from("telegram_users")
-      .select("id")
+      .select("id, telegram_id, username, first_name, last_name")
       .eq("telegram_id", String(user.id))
       .maybeSingle();
 
@@ -55,7 +102,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Получаем помещения, где текущий Telegram-пользователь активен
     const { data: memberships, error: membershipsError } =
       await supabaseAdmin
         .from("unit_members")
@@ -75,7 +121,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ requests: [] });
     }
 
-    // Получаем ожидающие заявки обеих платформ
     const [telegramResult, maxResult] = await Promise.all([
       supabaseAdmin
         .from("unit_members")
@@ -264,7 +309,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Проверяем, что заявка относится к помещению пользователя
     if (!activeUnitIds.includes(pendingRequest.unit_id)) {
       return NextResponse.json(
         { error: "У вас нет прав для обработки этой заявки" },
@@ -287,17 +331,59 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Получаем данные заявителя для уведомления
+    let applicantName = "Жилец";
+    let applicantUsername = "";
+    let applicantId = "";
+
+    if (platform === "telegram" && pendingRequest.telegram_user_id) {
+      const { data: applicant, error } = await supabaseAdmin
+        .from("telegram_users")
+        .select("first_name, last_name, username, telegram_id")
+        .eq("id", pendingRequest.telegram_user_id)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (applicant) {
+        applicantName =
+          [applicant.first_name, applicant.last_name]
+            .filter(Boolean)
+            .join(" ") || "Жилец";
+        applicantUsername = applicant.username || "";
+        applicantId = String(applicant.telegram_id || "");
+      }
+    } else if (platform === "max" && pendingRequest.max_user_id) {
+      const { data: applicant, error } = await supabaseAdmin
+        .from("max_users")
+        .select("first_name, last_name, username, max_id")
+        .eq("id", pendingRequest.max_user_id)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (applicant) {
+        applicantName =
+          [applicant.first_name, applicant.last_name]
+            .filter(Boolean)
+            .join(" ") || "Жилец";
+        applicantUsername = applicant.username || "";
+        applicantId = String(applicant.max_id || "");
+      }
+    }
+
     const table =
       platform === "telegram" ? "unit_members" : "max_unit_members";
 
     if (action === "approve") {
-      const { data: updatedRows, error: updateError } = await supabaseAdmin
-        .from(table)
-        .update({ status: "active" })
-        .eq("id", requestId)
-        .eq("unit_id", pendingRequest.unit_id)
-        .eq("status", "pending")
-        .select("id");
+      const { data: updatedRows, error: updateError } =
+        await supabaseAdmin
+          .from(table)
+          .update({ status: "active" })
+          .eq("id", requestId)
+          .eq("unit_id", pendingRequest.unit_id)
+          .eq("status", "pending")
+          .select("id");
 
       if (updateError) throw updateError;
 
@@ -308,13 +394,14 @@ export async function POST(request: NextRequest) {
         );
       }
     } else {
-      const { data: deletedRows, error: deleteError } = await supabaseAdmin
-        .from(table)
-        .delete()
-        .eq("id", requestId)
-        .eq("unit_id", pendingRequest.unit_id)
-        .eq("status", "pending")
-        .select("id");
+      const { data: deletedRows, error: deleteError } =
+        await supabaseAdmin
+          .from(table)
+          .delete()
+          .eq("id", requestId)
+          .eq("unit_id", pendingRequest.unit_id)
+          .eq("status", "pending")
+          .select("id");
 
       if (deleteError) throw deleteError;
 
@@ -355,6 +442,38 @@ export async function POST(request: NextRequest) {
     if (logError) {
       console.error("Ошибка записи в журнал:", logError);
     }
+
+    // Формируем уведомление создателю
+    const actorName =
+      [currentUser.first_name, currentUser.last_name]
+        .filter(Boolean)
+        .join(" ") || "Жилец";
+
+    const actorUsername = currentUser.username
+      ? `@${currentUser.username}`
+      : "не указан";
+
+    const notification = [
+      action === "approve"
+        ? "✅ <b>ЗАЯВКА НА ПРИВЯЗКУ ПОДТВЕРЖДЕНА</b>"
+        : "❌ <b>ЗАЯВКА НА ПРИВЯЗКУ ОТКЛОНЕНА</b>",
+      "",
+      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      `📱 Платформа заявителя: ${platform === "telegram" ? "Telegram" : "MAX"}`,
+      "",
+      `👤 Заявитель: ${escapeHtml(applicantName)}`,
+      applicantId ? `🔹 ID: ${escapeHtml(applicantId)}` : "",
+      applicantUsername
+        ? `🔹 Аккаунт: @${escapeHtml(applicantUsername)}`
+        : "",
+      "",
+      `🛡 Обработал заявку: ${escapeHtml(actorName)}`,
+      `🔹 Telegram: ${escapeHtml(actorUsername)}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    await sendAdminNotification(notification);
 
     return NextResponse.json({
       success: true,

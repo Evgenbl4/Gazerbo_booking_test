@@ -4,6 +4,43 @@ import { validateMaxInitData } from "@/app/lib/max-auth";
 
 export const runtime = "nodejs";
 
+const NOTIFICATION_ADMIN_ID = "104613886";
+
+// Отправка уведомления создателю в Telegram
+async function sendAdminNotification(message: string) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен TELEGRAM_BOT_TOKEN");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: NOTIFICATION_ADMIN_ID,
+          text: message,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error("Не удалось отправить уведомление:", result);
+    }
+  } catch (error) {
+    console.error("Ошибка отправки уведомления:", error);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -41,7 +78,7 @@ export async function POST(request: NextRequest) {
     // Находим пользователя MAX
     const { data: user, error: userError } = await supabaseAdmin
       .from("max_users")
-      .select("id")
+      .select("id, max_id, username, first_name, last_name")
       .eq("max_id", String(maxUser.id))
       .maybeSingle();
 
@@ -129,6 +166,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Получаем информацию о помещении
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from("units")
+      .select("unit_type, unit_number")
+      .eq("id", booking.unit_id)
+      .single();
+
+    if (unitError || !unit) {
+      console.error("Ошибка получения помещения:", unitError);
+    }
+
     // Записываем отмену в общий журнал
     const { error: logError } = await supabaseAdmin
       .from("logs")
@@ -154,6 +202,37 @@ export async function POST(request: NextRequest) {
         logError
       );
     }
+
+    // Формируем уведомление
+    const unitName =
+      unit?.unit_type === "flat"
+        ? "Квартира"
+        : "Апартаменты";
+
+    const firstName = user.first_name || "Не указано";
+    const lastName = user.last_name || "";
+    const username = user.username
+      ? `@${user.username}`
+      : "не указан";
+
+    const message = [
+      "❌ <b>БРОНИРОВАНИЕ ОТМЕНЕНО ЧЕРЕЗ MAX</b>",
+      "",
+      `👤 Пользователь: ${firstName} ${lastName}`.trim(),
+      `🔹 MAX ID: ${user.max_id}`,
+      `🔹 MAX: ${username}`,
+      `🏠 Помещение: ${
+        unit
+          ? `${unitName} №${unit.unit_number}`
+          : "не определено"
+      }`,
+      `🌿 Беседка №${booking.gazebo_number}`,
+      `📆 Дата: ${booking.booking_date}`,
+      `🕒 Время: ${booking.start_time.slice(0, 5)}–${booking.end_time.slice(0, 5)}`,
+    ].join("\n");
+
+    // Уведомление не влияет на успешную отмену
+    await sendAdminNotification(message);
 
     return NextResponse.json({
       success: true,

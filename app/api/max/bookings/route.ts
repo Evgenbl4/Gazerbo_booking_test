@@ -4,6 +4,43 @@ import { validateMaxInitData } from "@/app/lib/max-auth";
 
 export const runtime = "nodejs";
 
+const NOTIFICATION_ADMIN_ID = "104613886";
+
+// Отправка уведомления создателю в Telegram
+async function sendAdminNotification(message: string) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен TELEGRAM_BOT_TOKEN");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: NOTIFICATION_ADMIN_ID,
+          text: message,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error("Не удалось отправить уведомление:", result);
+    }
+  } catch (error) {
+    console.error("Ошибка отправки уведомления:", error);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -58,7 +95,7 @@ export async function POST(request: NextRequest) {
     // Находим пользователя MAX в базе
     const { data: user, error: userError } = await supabaseAdmin
       .from("max_users")
-      .select("id")
+      .select("id, max_id, username, first_name, last_name")
       .eq("max_id", String(maxUser.id))
       .maybeSingle();
 
@@ -116,6 +153,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Получаем информацию о помещении
+    const { data: unit, error: unitError } = await supabaseAdmin
+      .from("units")
+      .select("unit_type, unit_number")
+      .eq("id", parsedUnitId)
+      .single();
+
+    if (unitError || !unit) {
+      console.error("Ошибка получения помещения:", unitError);
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не удалось определить помещение.",
+        },
+        { status: 500 }
+      );
+    }
+
     // Создаём бронирование через защищённую SQL-функцию
     const { data, error: bookingError } = await supabaseAdmin.rpc(
       "create_gazebo_booking_max",
@@ -143,10 +199,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Записываем создание бронирования в общий журнал
+    // Обрабатываем результат SQL-функции
     const bookingResult =
       typeof data === "string" ? JSON.parse(data) : data;
 
+    // Записываем создание бронирования в общий журнал
     const { error: logError } = await supabaseAdmin
       .from("logs")
       .insert({
@@ -172,6 +229,37 @@ export async function POST(request: NextRequest) {
         logError
       );
     }
+
+    // Формируем уведомление
+    const unitName =
+      unit.unit_type === "flat" ? "Квартира" : "Апартаменты";
+
+    const firstName = user.first_name || "Не указано";
+    const lastName = user.last_name || "";
+    const username = user.username
+      ? `@${user.username}`
+      : "не указан";
+
+    const [hours, minutes] = time.split(":").map(Number);
+    const endMinutes = hours * 60 + minutes + parsedDuration * 60;
+
+    const endTime = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(
+      endMinutes % 60
+    ).padStart(2, "0")}`;
+
+    const message = [
+      "📅 <b>НОВОЕ БРОНИРОВАНИЕ ЧЕРЕЗ MAX!</b>",
+      "",
+      `👤 Пользователь: ${firstName} ${lastName}`.trim(),
+      `🔹 MAX: ${username}`,
+      `🏠 Помещение: ${unitName} №${unit.unit_number}`,
+      `🌿 Беседка №${parsedGazeboNumber}`,
+      `📆 Дата: ${date}`,
+      `🕒 Время: ${time}–${endTime}`,
+    ].join("\n");
+
+    // Ошибка уведомления не отменяет созданную бронь
+    await sendAdminNotification(message);
 
     return NextResponse.json({
       success: true,

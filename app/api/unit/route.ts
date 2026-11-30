@@ -5,6 +5,53 @@ import { checkTelegramGroupMembership } from "@/app/lib/telegram-group";
 
 export const runtime = "nodejs";
 
+const NOTIFICATION_ADMIN_ID = "104613886";
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function sendAdminNotification(message: string) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен TELEGRAM_BOT_TOKEN");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: NOTIFICATION_ADMIN_ID,
+          text: message,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error("Не удалось отправить уведомление:", result);
+    }
+  } catch (error) {
+    console.error("Ошибка отправки уведомления:", error);
+  }
+}
+
+function getUnitName(unitType: string, unitNumber: number) {
+  return `${unitType === "flat" ? "Квартира" : "Апартаменты"} №${unitNumber}`;
+}
+
 async function getTelegramUser(initData: unknown) {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
 
@@ -21,7 +68,6 @@ async function getTelegramUser(initData: unknown) {
     return null;
   }
 
-  // Проверяем участие пользователя в общей Telegram-группе.
   const isGroupMember = await checkTelegramGroupMembership(
     telegramUser.id
   );
@@ -32,7 +78,7 @@ async function getTelegramUser(initData: unknown) {
 
   const { data: user, error } = await supabaseAdmin
     .from("telegram_users")
-    .select("id")
+    .select("id, telegram_id, username, first_name, last_name")
     .eq("telegram_id", String(telegramUser.id))
     .single();
 
@@ -62,7 +108,6 @@ function groupAccessErrorResponse(error: unknown) {
   return null;
 }
 
-// Запись события в журнал действий.
 async function writeUnitLog(params: {
   telegramUserId: number;
   unitId: number;
@@ -81,6 +126,27 @@ async function writeUnitLog(params: {
     console.error("Ошибка записи события в журнал:", error);
     throw error;
   }
+}
+
+function getTelegramUserInfo(user: {
+  telegram_id: string;
+  first_name?: string | null;
+  last_name?: string | null;
+  username?: string | null;
+}) {
+  const fullName = [user.first_name, user.last_name]
+    .filter(Boolean)
+    .join(" ");
+
+  return [
+    `👤 Пользователь: ${escapeHtml(fullName || "Не указано")}`,
+    `🔹 Telegram ID: ${escapeHtml(user.telegram_id)}`,
+    `🔹 Telegram: ${
+      user.username
+        ? `@${escapeHtml(user.username)}`
+        : "не указан"
+    }`,
+  ].join("\n");
 }
 
 // Проверка текущей привязки.
@@ -206,7 +272,7 @@ export async function POST(request: Request) {
 
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
-      .select("id")
+      .select("id, unit_type, unit_number")
       .eq("unit_type", unitType)
       .eq("unit_number", number)
       .single();
@@ -221,7 +287,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Проверяем, не привязан ли уже этот Telegram-аккаунт.
     const { data: existing, error: existingError } =
       await supabaseAdmin
         .from("unit_members")
@@ -255,7 +320,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Считаем активные и ожидающие привязки Telegram.
     const { count: telegramCount, error: telegramCountError } =
       await supabaseAdmin
         .from("unit_members")
@@ -267,7 +331,6 @@ export async function POST(request: Request) {
       throw telegramCountError;
     }
 
-    // Считаем активные и ожидающие привязки MAX.
     const { count: maxCount, error: maxCountError } =
       await supabaseAdmin
         .from("max_unit_members")
@@ -330,6 +393,21 @@ export async function POST(request: Request) {
         membershipStatus: status,
       },
     });
+
+    const notification = [
+      status === "active"
+        ? "🔗 <b>НОВАЯ ПРИВЯЗКА ПОМЕЩЕНИЯ ЧЕРЕЗ TELEGRAM</b>"
+        : "📩 <b>НОВАЯ ЗАЯВКА НА ПРИВЯЗКУ ЧЕРЕЗ TELEGRAM</b>",
+      "",
+      getTelegramUserInfo(user),
+      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      "",
+      status === "active"
+        ? "✅ Аккаунт автоматически привязан к помещению."
+        : "⏳ Заявка ожидает подтверждения первого жильца.",
+    ].join("\n");
+
+    await sendAdminNotification(notification);
 
     return NextResponse.json({
       success: true,
@@ -394,19 +472,19 @@ export async function DELETE(request: Request) {
     }
 
     if (membership.status === "active") {
-      // Проверяем ожидающие заявки Telegram.
-      const { count: telegramPendingCount, error: telegramPendingError } =
-        await supabaseAdmin
-          .from("unit_members")
-          .select("id", { count: "exact", head: true })
-          .eq("unit_id", membership.unit_id)
-          .eq("status", "pending");
+      const {
+        count: telegramPendingCount,
+        error: telegramPendingError,
+      } = await supabaseAdmin
+        .from("unit_members")
+        .select("id", { count: "exact", head: true })
+        .eq("unit_id", membership.unit_id)
+        .eq("status", "pending");
 
       if (telegramPendingError) {
         throw telegramPendingError;
       }
 
-      // Проверяем ожидающие заявки MAX.
       const { count: maxPendingCount, error: maxPendingError } =
         await supabaseAdmin
           .from("max_unit_members")
@@ -443,7 +521,6 @@ export async function DELETE(request: Request) {
       throw unitError || new Error("Помещение не найдено");
     }
 
-    // Удаляем только собственную привязку.
     const { data: deleted, error: deleteError } =
       await supabaseAdmin
         .from("unit_members")
@@ -477,6 +554,22 @@ export async function DELETE(request: Request) {
         previousStatus: membership.status,
       },
     });
+
+    const notification = [
+      "🔓 <b>ОТВЯЗКА ПОМЕЩЕНИЯ ЧЕРЕЗ TELEGRAM</b>",
+      "",
+      getTelegramUserInfo(user),
+      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      `📌 Предыдущий статус: ${
+        membership.status === "active"
+          ? "подтверждённая привязка"
+          : "ожидающая заявка"
+      }`,
+      "",
+      "Пользователь отвязал свой Telegram-аккаунт от помещения.",
+    ].join("\n");
+
+    await sendAdminNotification(notification);
 
     return NextResponse.json({
       success: true,

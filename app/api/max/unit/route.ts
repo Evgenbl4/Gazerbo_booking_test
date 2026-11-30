@@ -4,6 +4,75 @@ import { validateMaxInitData } from "@/app/lib/max-auth";
 
 export const runtime = "nodejs";
 
+const NOTIFICATION_ADMIN_ID = "104613886";
+
+// Защита текста для Telegram HTML
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+// Отправка уведомления создателю в Telegram
+async function sendAdminNotification(message: string) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен TELEGRAM_BOT_TOKEN");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: NOTIFICATION_ADMIN_ID,
+          text: message,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error("Не удалось отправить уведомление:", result);
+    }
+  } catch (error) {
+    console.error("Ошибка отправки уведомления:", error);
+  }
+}
+
+// Формирование имени помещения
+function getUnitName(unitType: string, unitNumber: number): string {
+  const name = unitType === "flat" ? "Квартира" : "Апартаменты";
+  return `${name} №${unitNumber}`;
+}
+
+// Формирование информации о пользователе MAX
+function getMaxUserInfo(user: {
+  max_id: string;
+  first_name?: string | null;
+  last_name?: string | null;
+  username?: string | null;
+}) {
+  const fullName = [user.first_name, user.last_name]
+    .filter(Boolean)
+    .join(" ");
+
+  return [
+    `👤 Пользователь: ${escapeHtml(fullName || "Не указано")}`,
+    `🔹 MAX ID: ${escapeHtml(user.max_id)}`,
+    `🔹 MAX: ${user.username ? `@${escapeHtml(user.username)}` : "не указан"}`,
+  ].join("\n");
+}
+
 // Проверка MAX-пользователя.
 async function getMaxUser(initData: unknown) {
   if (typeof initData !== "string" || !initData) {
@@ -177,7 +246,7 @@ export async function POST(request: NextRequest) {
     // Находим помещение.
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
-      .select("id")
+      .select("id, unit_type, unit_number")
       .eq("unit_type", unitType)
       .eq("unit_number", number)
       .single();
@@ -307,6 +376,22 @@ export async function POST(request: NextRequest) {
         membershipId: inserted.id,
       },
     });
+
+    // Уведомляем создателя.
+    const notification = [
+      status === "active"
+        ? "🔗 <b>НОВАЯ ПРИВЯЗКА ПОМЕЩЕНИЯ ЧЕРЕЗ MAX</b>"
+        : "📩 <b>НОВАЯ ЗАЯВКА НА ПРИВЯЗКУ ЧЕРЕЗ MAX</b>",
+      "",
+      getMaxUserInfo(user),
+      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      "",
+      status === "active"
+        ? "✅ Аккаунт автоматически привязан к помещению."
+        : "⏳ Заявка ожидает подтверждения первого жильца.",
+    ].join("\n");
+
+    await sendAdminNotification(notification);
 
     return NextResponse.json({
       success: true,
@@ -451,6 +536,23 @@ export async function DELETE(request: NextRequest) {
         previousStatus: membership.status,
       },
     });
+
+    // Уведомляем создателя об отвязке.
+    const notification = [
+      "🔓 <b>ОТВЯЗКА ПОМЕЩЕНИЯ ЧЕРЕЗ MAX</b>",
+      "",
+      getMaxUserInfo(user),
+      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      `📌 Предыдущий статус: ${
+        membership.status === "active"
+          ? "подтверждённая привязка"
+          : "ожидающая заявка"
+      }`,
+      "",
+      "Пользователь отвязал свой MAX-аккаунт от помещения.",
+    ].join("\n");
+
+    await sendAdminNotification(notification);
 
     return NextResponse.json({
       success: true,
