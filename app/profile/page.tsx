@@ -585,6 +585,89 @@ export default function ProfilePage() {
   const platformLabel = (value: Platform) =>
     value === "max" ? "MAX" : "Telegram";
 
+  // Встроенное подтверждение отвязки
+  function renderDisconnectConfirmation() {
+    if (confirmation?.type !== "disconnect") return null;
+
+    return (
+      <div className="mt-4 rounded-xl border-2 border-red-300 bg-red-50 p-4">
+        <p className="font-bold text-red-950">
+          Подтвердите отвязку помещения
+        </p>
+
+        <p className="mt-2 text-sm leading-5 text-red-900">
+          Вы действительно хотите отвязать свой аккаунт от помещения?
+          Для повторного бронирования потребуется снова привязать помещение.
+        </p>
+
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={actionLoading}
+            onClick={() => setConfirmation(null)}
+            className="rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-800 disabled:opacity-50"
+          >
+            Не отвязывать
+          </button>
+
+          <button
+            type="button"
+            disabled={actionLoading}
+            onClick={disconnectUnit}
+            className="rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
+          >
+            {actionLoading ? "Выполняем..." : "Да, отвязать"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Встроенное подтверждение удаления участника
+  function renderMemberConfirmation(member: UnitMember) {
+    if (
+      confirmation?.type !== "removeMember" ||
+      confirmation.member.id !== member.id ||
+      confirmation.member.platform !== member.platform
+    ) {
+      return null;
+    }
+
+    return (
+      <div className="mt-4 rounded-xl border-2 border-red-300 bg-red-50 p-4">
+        <p className="font-bold text-red-950">
+          Подтвердите удаление привязки
+        </p>
+
+        <p className="mt-2 text-sm leading-5 text-red-900">
+          Удалить привязку аккаунта пользователя «
+          {member.firstName || "Жилец"}» через{" "}
+          {platformLabel(member.platform)}?
+        </p>
+
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={actionLoading}
+            onClick={() => setConfirmation(null)}
+            className="rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-800 disabled:opacity-50"
+          >
+            Не удалять
+          </button>
+
+          <button
+            type="button"
+            disabled={actionLoading}
+            onClick={() => removeMember(member)}
+            className="rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
+          >
+            {actionLoading ? "Удаляем..." : "Да, удалить"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <main className="min-h-screen bg-slate-100 px-3 py-6">
       <div className="mx-auto max-w-md overflow-hidden rounded-3xl bg-white shadow-lg">
@@ -677,10 +760,13 @@ export default function ProfilePage() {
                     onClick={() =>
                       setConfirmation({ type: "disconnect" })
                     }
-                    className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
+                    disabled={actionLoading}
+                    className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800 disabled:opacity-50"
                   >
                     Отвязать помещение
                   </button>
+
+                  {renderDisconnectConfirmation()}
                 </section>
 
                 <section className="mt-6 rounded-2xl border border-purple-300 bg-purple-50 p-5">
@@ -745,6 +831,8 @@ export default function ProfilePage() {
                             ? "Удаляем..."
                             : "Удалить привязку"}
                         </button>
+
+                        {renderMemberConfirmation(member)}
                       </div>
                     ))}
 
@@ -785,10 +873,13 @@ export default function ProfilePage() {
                   onClick={() =>
                     setConfirmation({ type: "disconnect" })
                   }
-                  className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
+                  disabled={actionLoading}
+                  className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800 disabled:opacity-50"
                 >
                   Отменить привязку
                 </button>
+
+                {renderDisconnectConfirmation()}
               </section>
             )}
 
@@ -957,63 +1048,6 @@ export default function ProfilePage() {
           )}
         </div>
       </div>
-
-      {/* Собственное окно подтверждения */}
-      {confirmation && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => {
-            if (!actionLoading) setConfirmation(null);
-          }}
-        >
-          <div
-            className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="text-center text-5xl">
-              {confirmation.type === "disconnect" ? "🏠" : "⚠️"}
-            </div>
-
-            <h2 className="mt-4 text-center text-xl font-bold text-slate-900">
-              {confirmation.type === "disconnect"
-                ? "Отвязать помещение?"
-                : "Удалить привязку?"}
-            </h2>
-
-            <p className="mt-3 text-center text-sm leading-6 text-slate-600">
-              {confirmation.type === "disconnect"
-                ? "Вы действительно хотите отвязать свой аккаунт от помещения? Для повторного бронирования потребуется снова привязать помещение."
-                : `Вы действительно хотите удалить привязку аккаунта пользователя «${confirmation.member.firstName || "Жилец"}» через ${confirmation.member.platform === "max" ? "MAX" : "Telegram"}?`}
-            </p>
-
-            <div className="mt-6 grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                disabled={actionLoading}
-                onClick={() => setConfirmation(null)}
-                className="rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-800 disabled:opacity-50"
-              >
-                Отмена
-              </button>
-
-              <button
-                type="button"
-                disabled={actionLoading}
-                onClick={() => {
-                  if (confirmation.type === "disconnect") {
-                    disconnectUnit();
-                  } else {
-                    removeMember(confirmation.member);
-                  }
-                }}
-                className="rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
-              >
-                {actionLoading ? "Выполняем..." : "Подтвердить"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </main>
   );
 }
