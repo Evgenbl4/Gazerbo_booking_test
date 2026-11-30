@@ -5,22 +5,34 @@ import { validateMaxInitData } from "@/app/lib/max-auth";
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
+  let stage = "reading_request";
+
   try {
     const body = await request.json();
-
     const initData = body?.initData;
 
     if (!initData || typeof initData !== "string") {
+      console.error("MAX auth: отсутствуют данные initData");
+
       return NextResponse.json(
-        { error: "Отсутствуют данные авторизации MAX" },
+        {
+          success: false,
+          error: "Отсутствуют данные авторизации MAX",
+          code: "MAX_INIT_DATA_MISSING",
+        },
         { status: 400 }
       );
     }
 
-    // Проверяем подлинность данных MAX
+    stage = "validating_init_data";
+
+    // Проверяем подлинность данных запуска MAX.
+    // Сам initData нигде не записываем.
     const maxUser = validateMaxInitData(initData);
 
-    // Сохраняем или обновляем пользователя MAX
+    stage = "saving_user";
+
+    // Сохраняем или обновляем пользователя MAX.
     const { data: user, error } = await supabaseAdmin
       .from("max_users")
       .upsert(
@@ -38,23 +50,51 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (error) {
-      console.error("MAX user database error:", error);
+      console.error("MAX auth: ошибка сохранения пользователя в Supabase", {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      });
 
       return NextResponse.json(
-        { error: "Не удалось сохранить пользователя MAX" },
+        {
+          success: false,
+          error: "Не удалось сохранить пользователя MAX",
+          code: "MAX_DATABASE_ERROR",
+        },
         { status: 500 }
       );
     }
+
+    console.log("MAX auth: пользователь успешно авторизован", {
+      maxUserId: user.id,
+    });
 
     return NextResponse.json({
       success: true,
       user,
     });
   } catch (error) {
-    console.error("MAX authentication error:", error);
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Неизвестная ошибка";
+
+    console.error("MAX auth: ошибка авторизации", {
+      stage,
+      message,
+    });
 
     return NextResponse.json(
-      { error: "Не удалось авторизовать пользователя MAX" },
+      {
+        success: false,
+        error: "Не удалось авторизовать пользователя MAX",
+        code:
+          stage === "validating_init_data"
+            ? "MAX_VALIDATION_ERROR"
+            : "MAX_AUTH_ERROR",
+      },
       { status: 401 }
     );
   }
