@@ -30,6 +30,7 @@ export default function RootLayout({
     >
       <head>
         <script src="https://telegram.org/js/telegram-web-app.js"></script>
+        <script src="https://st.max.ru/js/max-web-app.js"></script>
       </head>
       <body className="min-h-full flex flex-col">
         {children}

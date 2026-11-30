@@ -2,15 +2,20 @@
 
 import { useEffect, useState } from "react";
 
+type Platform = "telegram" | "max";
+
+type WebApp = {
+  initData: string;
+  ready: () => void;
+  expand: () => void;
+};
+
 declare global {
   interface Window {
     Telegram?: {
-      WebApp?: {
-        initData: string;
-        ready: () => void;
-        expand: () => void;
-      };
+      WebApp?: WebApp;
     };
+    WebApp?: WebApp;
   }
 }
 
@@ -23,6 +28,7 @@ type Membership = {
 
 type UnitRequest = {
   id: number;
+  platform: Platform;
   unitId: number;
   firstName: string;
   unitType: "flat" | "apartment" | null;
@@ -32,14 +38,16 @@ type UnitRequest = {
 
 type UnitMember = {
   id: number;
+  platform: Platform;
   firstName: string;
   createdAt?: string;
 };
 
 export default function ProfilePage() {
+  const [platform, setPlatform] = useState<Platform | null>(null);
   const [initData, setInitData] = useState("");
-  const [telegramReady, setTelegramReady] = useState(false);
-  const [telegramChecking, setTelegramChecking] = useState(true);
+  const [appReady, setAppReady] = useState(false);
+  const [checking, setChecking] = useState(true);
 
   const [membership, setMembership] = useState<Membership | null>(null);
   const [membershipLoading, setMembershipLoading] = useState(true);
@@ -55,42 +63,63 @@ export default function ProfilePage() {
 
   const [members, setMembers] = useState<UnitMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
-  const [deletingMemberId, setDeletingMemberId] = useState<number | null>(null);
+  const [deletingMemberId, setDeletingMemberId] = useState<number | null>(
+    null
+  );
 
   const maxNumber = unitType === "flat" ? 136 : 56;
 
-  // Инициализация Telegram
+  const api = platform === "max" ? "/api/max" : "/api";
+
+  const platformTitle =
+    platform === "max" ? "MAX" : "Telegram";
+
+  // Определение платформы и получение initData
   useEffect(() => {
     let cancelled = false;
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     function initialize() {
-      const telegram = window.Telegram?.WebApp;
-      const data = telegram?.initData;
+      if (cancelled) return;
 
-      if (!telegram || !data) {
+      const telegram = window.Telegram?.WebApp;
+      const max = window.WebApp;
+
+      let detectedPlatform: Platform | null = null;
+      let app: WebApp | undefined;
+
+      if (telegram?.initData) {
+        detectedPlatform = "telegram";
+        app = telegram;
+      } else if (max?.initData) {
+        detectedPlatform = "max";
+        app = max;
+      }
+
+      if (!detectedPlatform || !app?.initData) {
         attempts++;
 
-        if (attempts < 50 && !cancelled) {
+        if (attempts < 50) {
           timer = setTimeout(initialize, 200);
-        } else if (!cancelled) {
-          setTelegramChecking(false);
+        } else {
+          setChecking(false);
           setMembershipLoading(false);
-          setError("Откройте приложение через Telegram.");
+          setError(
+            "Не удалось определить приложение. Откройте профиль через Telegram или MAX."
+          );
         }
 
         return;
       }
 
-      if (cancelled) return;
+      app.ready();
+      app.expand();
 
-      telegram.ready();
-      telegram.expand();
-
-      setInitData(data);
-      setTelegramReady(true);
-      setTelegramChecking(false);
+      setPlatform(detectedPlatform);
+      setInitData(app.initData);
+      setAppReady(true);
+      setChecking(false);
     }
 
     initialize();
@@ -101,16 +130,35 @@ export default function ProfilePage() {
     };
   }, []);
 
-  // Загрузка привязки
+  // Регистрация пользователя MAX перед загрузкой профиля
+  async function authenticateMax(data: string) {
+    const response = await fetch("/api/max/auth", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ initData: data }),
+    });
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.error || "Не удалось авторизоваться в MAX"
+      );
+    }
+  }
+
+  // Загрузка собственной привязки
   async function loadMembership(data = initData) {
-    if (!data) return;
+    if (!data || !platform) return;
 
     setMembershipLoading(true);
     setError("");
 
     try {
       const response = await fetch(
-        `/api/unit?initData=${encodeURIComponent(data)}`
+        `${api}/unit?initData=${encodeURIComponent(data)}`
       );
 
       const result = await response.json();
@@ -133,15 +181,15 @@ export default function ProfilePage() {
     }
   }
 
-  // Загрузка заявок
+  // Загрузка заявок обеих платформ
   async function loadRequests(data = initData) {
-    if (!data) return;
+    if (!data || !platform) return;
 
     setRequestsLoading(true);
 
     try {
       const response = await fetch(
-        `/api/unit-requests?initData=${encodeURIComponent(data)}`
+        `${api}/unit-requests?initData=${encodeURIComponent(data)}`
       );
 
       const result = await response.json();
@@ -160,15 +208,15 @@ export default function ProfilePage() {
     }
   }
 
-  // Загрузка участников помещения
+  // Загрузка участников обеих платформ
   async function loadMembers(data = initData) {
-    if (!data) return;
+    if (!data || !platform) return;
 
     setMembersLoading(true);
 
     try {
       const response = await fetch(
-        `/api/unit/members?initData=${encodeURIComponent(data)}`
+        `${api}/unit/members?initData=${encodeURIComponent(data)}`
       );
 
       const result = await response.json();
@@ -187,18 +235,47 @@ export default function ProfilePage() {
     }
   }
 
+  // Первоначальная загрузка
   useEffect(() => {
-    if (telegramReady && initData) {
-      loadMembership(initData);
-      loadRequests(initData);
-    }
-  }, [telegramReady, initData]);
+    if (!appReady || !initData || !platform) return;
 
-  // Загружаем участников после получения активной привязки
+    let cancelled = false;
+
+    async function initializeProfile() {
+      try {
+        if (platform === "max") {
+          await authenticateMax(initData);
+        }
+
+        if (cancelled) return;
+
+        await loadMembership(initData);
+        await loadRequests(initData);
+      } catch (error) {
+        if (!cancelled) {
+          setError(
+            error instanceof Error
+              ? error.message
+              : "Не удалось загрузить профиль"
+          );
+          setMembershipLoading(false);
+        }
+      }
+    }
+
+    initializeProfile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [appReady, initData, platform]);
+
+  // Загрузка участников после получения активной привязки
   useEffect(() => {
     if (
-      telegramReady &&
+      appReady &&
       initData &&
+      platform &&
       !membershipLoading
     ) {
       if (membership?.status === "active") {
@@ -207,12 +284,12 @@ export default function ProfilePage() {
         setMembers([]);
       }
     }
-  }, [telegramReady, initData, membership, membershipLoading]);
+  }, [appReady, initData, platform, membership, membershipLoading]);
 
   // Привязка помещения
   async function connectUnit() {
-    if (!initData || !telegramReady) {
-      setMessage("Не удалось подключиться к Telegram.");
+    if (!initData || !platform) {
+      setMessage("Не удалось подключиться к приложению.");
       return;
     }
 
@@ -238,7 +315,7 @@ export default function ProfilePage() {
     setError("");
 
     try {
-      const response = await fetch("/api/unit", {
+      const response = await fetch(`${api}/unit`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -275,7 +352,7 @@ export default function ProfilePage() {
 
   // Отвязка собственного аккаунта
   async function disconnectUnit() {
-    if (!initData) return;
+    if (!initData || !platform) return;
 
     const confirmed = window.confirm(
       "Вы действительно хотите отвязать помещение?"
@@ -288,7 +365,7 @@ export default function ProfilePage() {
     setError("");
 
     try {
-      const response = await fetch("/api/unit", {
+      const response = await fetch(`${api}/unit`, {
         method: "DELETE",
         headers: {
           "Content-Type": "application/json",
@@ -319,12 +396,15 @@ export default function ProfilePage() {
     }
   }
 
-  // Удаление другого участника помещения
+  // Удаление участника с учётом его платформы
   async function removeMember(member: UnitMember) {
-    if (!initData) return;
+    if (!initData || !platform) return;
+
+    const memberPlatform =
+      member.platform || "telegram";
 
     const confirmed = window.confirm(
-      `Вы действительно хотите удалить привязку пользователя "${member.firstName}" к вашему помещению?`
+      `Вы действительно хотите удалить привязку пользователя "${member.firstName}" (${memberPlatform === "max" ? "MAX" : "Telegram"}) к вашему помещению?`
     );
 
     if (!confirmed) return;
@@ -334,7 +414,7 @@ export default function ProfilePage() {
     setError("");
 
     try {
-      const response = await fetch("/api/unit/members", {
+      const response = await fetch(`${api}/unit/members`, {
         method: "DELETE",
         headers: {
           "Content-Type": "application/json",
@@ -342,6 +422,7 @@ export default function ProfilePage() {
         body: JSON.stringify({
           initData,
           memberId: member.id,
+          memberPlatform,
         }),
       });
 
@@ -369,26 +450,27 @@ export default function ProfilePage() {
     }
   }
 
-  // Подтверждение или отклонение заявки второго аккаунта
+  // Подтверждение или отклонение заявки
   async function handleRequest(
-    requestId: number,
+    request: UnitRequest,
     action: "approve" | "reject"
   ) {
-    if (!initData) return;
+    if (!initData || !platform) return;
 
     setMessage("");
     setError("");
 
     try {
-      const response = await fetch("/api/unit-requests", {
+      const response = await fetch(`${api}/unit-requests`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           initData,
-          requestId,
+          requestId: request.id,
           action,
+          platform: request.platform,
         }),
       });
 
@@ -419,6 +501,9 @@ export default function ProfilePage() {
       ? "Квартира"
       : "Апартамент";
 
+  const platformLabel = (value: Platform) =>
+    value === "max" ? "MAX" : "Telegram";
+
   return (
     <main className="min-h-screen bg-slate-100 px-3 py-6">
       <div className="mx-auto max-w-md overflow-hidden rounded-3xl bg-white shadow-lg">
@@ -432,6 +517,12 @@ export default function ProfilePage() {
           <p className="mt-2 text-sm text-green-100">
             Управление привязкой помещения
           </p>
+
+          {platform && (
+            <p className="mt-3 inline-block rounded-full bg-green-700 px-4 py-1 text-xs font-bold text-white">
+              Вы вошли через {platformTitle}
+            </p>
+          )}
         </header>
 
         <div className="p-4">
@@ -442,21 +533,21 @@ export default function ProfilePage() {
             ← Вернуться к бронированию
           </a>
 
-          {/* Telegram */}
-          {telegramChecking && (
+          {/* Определение платформы */}
+          {checking && (
             <div className="rounded-xl bg-blue-50 p-4 text-sm font-medium text-blue-900">
-              Подключаемся к Telegram...
+              Подключаемся к приложению...
             </div>
           )}
 
-          {!telegramChecking && !telegramReady && (
+          {!checking && !appReady && (
             <div className="rounded-xl bg-red-50 p-4 text-sm font-medium text-red-900">
-              Не удалось подключиться к Telegram. Откройте приложение через бота.
+              Не удалось подключиться. Откройте приложение через Telegram или MAX.
             </div>
           )}
 
-          {/* Загрузка */}
-          {telegramReady && membershipLoading && (
+          {/* Загрузка профиля */}
+          {appReady && membershipLoading && (
             <div className="rounded-xl bg-blue-50 p-4 text-sm font-medium text-blue-900">
               Загружаем профиль...
             </div>
@@ -469,10 +560,25 @@ export default function ProfilePage() {
 
               <button
                 type="button"
-                onClick={() => {
-                  loadMembership();
-                  loadRequests();
-                  loadMembers();
+                onClick={async () => {
+                  setError("");
+
+                  if (platform === "max") {
+                    try {
+                      await authenticateMax(initData);
+                    } catch (error) {
+                      setError(
+                        error instanceof Error
+                          ? error.message
+                          : "Ошибка авторизации MAX"
+                      );
+                      return;
+                    }
+                  }
+
+                  await loadMembership();
+                  await loadRequests();
+                  await loadMembers();
                 }}
                 className="mt-3 block w-full rounded-xl bg-red-700 py-3 font-bold text-white"
               >
@@ -482,7 +588,7 @@ export default function ProfilePage() {
           )}
 
           {/* Активная привязка */}
-          {telegramReady &&
+          {appReady &&
             !membershipLoading &&
             !error &&
             membership?.status === "active" && (
@@ -519,16 +625,14 @@ export default function ProfilePage() {
 
                 {/* Участники помещения */}
                 <section className="mt-6 rounded-2xl border border-purple-300 bg-purple-50 p-5">
-                  <div className="text-center text-3xl">
-                    👥
-                  </div>
+                  <div className="text-center text-3xl">👥</div>
 
                   <h2 className="mt-3 text-center text-lg font-bold text-purple-950">
                     Участники помещения
                   </h2>
 
                   <p className="mt-2 text-center text-sm text-purple-900">
-                    Здесь отображаются другие Telegram-аккаунты, привязанные к вашему помещению.
+                    Здесь отображаются привязанные аккаунты Telegram и MAX.
                   </p>
 
                   {membersLoading && (
@@ -548,7 +652,7 @@ export default function ProfilePage() {
                   {!membersLoading &&
                     members.map((member) => (
                       <div
-                        key={member.id}
+                        key={`${member.platform}-${member.id}`}
                         className="mt-4 rounded-xl border border-purple-200 bg-white p-4"
                       >
                         <div className="flex items-center gap-3">
@@ -561,8 +665,8 @@ export default function ProfilePage() {
                               {member.firstName || "Жилец"}
                             </p>
 
-                            <p className="mt-1 text-xs font-medium text-green-800">
-                              Аккаунт привязан
+                            <p className="mt-1 text-xs font-medium text-purple-800">
+                              {platformLabel(member.platform)} · Аккаунт привязан
                             </p>
                           </div>
                         </div>
@@ -593,7 +697,7 @@ export default function ProfilePage() {
             )}
 
           {/* Ожидание подтверждения */}
-          {telegramReady &&
+          {appReady &&
             !membershipLoading &&
             !error &&
             membership?.status === "pending" && (
@@ -606,8 +710,7 @@ export default function ProfilePage() {
 
                 <p className="mt-3 text-sm font-medium text-amber-950">
                   Ваша заявка на привязку помещения отправлена.
-                  Если помещение уже привязано к другому аккаунту,
-                  владелец первого аккаунта должен подтвердить заявку.
+                  Владелец первого аккаунта должен подтвердить заявку.
                 </p>
 
                 <button
@@ -621,7 +724,7 @@ export default function ProfilePage() {
             )}
 
           {/* Форма привязки */}
-          {telegramReady &&
+          {appReady &&
             !membershipLoading &&
             !error &&
             !membership && (
@@ -691,14 +794,14 @@ export default function ProfilePage() {
             )}
 
           {/* Заявки второго аккаунта */}
-          {telegramReady && (
+          {appReady && (
             <section className="mt-6 rounded-2xl border border-blue-300 bg-blue-50 p-5">
               <h2 className="text-lg font-bold text-blue-950">
                 Заявки на привязку
               </h2>
 
               <p className="mt-2 text-sm font-medium text-blue-900">
-                Другие жильцы хотят привязать помещение к своему Telegram.
+                Здесь отображаются заявки от пользователей Telegram и MAX.
               </p>
 
               {requestsLoading && (
@@ -724,11 +827,15 @@ export default function ProfilePage() {
 
                   return (
                     <div
-                      key={request.id}
+                      key={`${request.platform}-${request.id}`}
                       className="mt-4 rounded-xl border border-blue-200 bg-white p-4"
                     >
                       <p className="font-bold text-slate-900">
                         Заявка #{request.id}
+                      </p>
+
+                      <p className="mt-1 text-xs font-medium text-blue-800">
+                        Отправлена через {platformLabel(request.platform)}
                       </p>
 
                       <div className="mt-3 rounded-xl bg-slate-50 p-3">
@@ -755,7 +862,7 @@ export default function ProfilePage() {
                         <button
                           type="button"
                           onClick={() =>
-                            handleRequest(request.id, "approve")
+                            handleRequest(request, "approve")
                           }
                           className="rounded-xl bg-green-800 py-3 font-bold text-white"
                         >
@@ -765,7 +872,7 @@ export default function ProfilePage() {
                         <button
                           type="button"
                           onClick={() =>
-                            handleRequest(request.id, "reject")
+                            handleRequest(request, "reject")
                           }
                           className="rounded-xl bg-red-700 py-3 font-bold text-white"
                         >

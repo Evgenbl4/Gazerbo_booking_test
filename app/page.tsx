@@ -11,12 +11,19 @@ declare global {
         expand: () => void;
       };
     };
+    WebApp?: {
+      initData: string;
+      ready: () => void;
+      expand: () => void;
+    };
   }
 }
 
 const days = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 
 const TELEGRAM_GROUP_LINK = "https://t.me/+svKZMIrp_XxhZmRi";
+
+type Platform = "telegram" | "max";
 
 type Booking = {
   id: number;
@@ -40,6 +47,7 @@ type GazeboBlock = {
 type Membership = {
   id: number;
   status: "active" | "pending";
+  unitId?: number;
   unitType: "flat" | "apartment";
   unitNumber: number;
 };
@@ -155,15 +163,15 @@ export default function Home() {
     null
   );
 
+  const [platform, setPlatform] = useState<Platform | null>(null);
   const [initData, setInitData] = useState("");
-  const [telegramReady, setTelegramReady] = useState(false);
-  const [telegramChecking, setTelegramChecking] = useState(true);
+  const [platformReady, setPlatformReady] = useState(false);
+  const [platformChecking, setPlatformChecking] = useState(true);
 
   const [membership, setMembership] = useState<Membership | null>(null);
   const [membershipLoading, setMembershipLoading] = useState(false);
   const [membershipError, setMembershipError] = useState(false);
 
-  // Отдельное состояние для пользователя, не состоящего в группе
   const [groupAccessDenied, setGroupAccessDenied] = useState(false);
 
   const [isAdmin, setIsAdmin] = useState(false);
@@ -171,6 +179,11 @@ export default function Home() {
 
   const [unitType, setUnitType] = useState<"flat" | "apartment">("flat");
   const [unitNumber, setUnitNumber] = useState("");
+
+  const isTelegram = platform === "telegram";
+  const isMax = platform === "max";
+
+  const apiPrefix = isMax ? "/api/max" : "/api";
 
   async function refreshBookings() {
     const response = await fetch(
@@ -235,23 +248,34 @@ export default function Home() {
     };
   }, [todayKey, lastDate]);
 
-  // Подключение Telegram
+  // Определение платформы и авторизация
   useEffect(() => {
     let cancelled = false;
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    async function registerTelegramUser() {
+    async function connectApp() {
       const telegram = window.Telegram?.WebApp;
-      const data = telegram?.initData;
+      const max = window.WebApp;
 
-      if (!telegram || !data) {
+      let detectedPlatform: Platform | null = null;
+      let data = "";
+
+      if (telegram?.initData) {
+        detectedPlatform = "telegram";
+        data = telegram.initData;
+      } else if (max?.initData) {
+        detectedPlatform = "max";
+        data = max.initData;
+      }
+
+      if (!detectedPlatform || !data) {
         attempts++;
 
         if (attempts < 50 && !cancelled) {
-          timer = setTimeout(registerTelegramUser, 200);
+          timer = setTimeout(connectApp, 200);
         } else if (!cancelled) {
-          setTelegramChecking(false);
+          setPlatformChecking(false);
         }
 
         return;
@@ -259,12 +283,24 @@ export default function Home() {
 
       if (cancelled) return;
 
-      telegram.ready();
-      telegram.expand();
+      setPlatform(detectedPlatform);
       setInitData(data);
 
+      if (detectedPlatform === "telegram") {
+        telegram?.ready();
+        telegram?.expand();
+      } else {
+        max?.ready?.();
+        max?.expand?.();
+      }
+
       try {
-        const response = await fetch("/api/telegram", {
+        const authUrl =
+          detectedPlatform === "telegram"
+            ? "/api/telegram"
+            : "/api/max/auth";
+
+        const response = await fetch(authUrl, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -276,27 +312,28 @@ export default function Home() {
 
         if (!response.ok || !result.success) {
           throw new Error(
-            result.error || "Ошибка регистрации Telegram"
+            result.error ||
+              `Ошибка авторизации ${detectedPlatform.toUpperCase()}`
           );
         }
 
         if (!cancelled) {
-          setTelegramReady(true);
+          setPlatformReady(true);
         }
       } catch (error) {
-        console.error("Ошибка регистрации Telegram:", error);
+        console.error("Ошибка авторизации:", error);
 
         if (!cancelled) {
-          setTelegramReady(false);
+          setPlatformReady(false);
         }
       } finally {
         if (!cancelled) {
-          setTelegramChecking(false);
+          setPlatformChecking(false);
         }
       }
     }
 
-    registerTelegramUser();
+    connectApp();
 
     return () => {
       cancelled = true;
@@ -304,9 +341,10 @@ export default function Home() {
     };
   }, []);
 
-  // Проверка прав администратора
+  // Проверка прав администратора Telegram.
+  // В MAX пока не показываем админ-панель.
   useEffect(() => {
-    if (!telegramReady || !initData) return;
+    if (!isTelegram || !platformReady || !initData) return;
 
     let cancelled = false;
 
@@ -351,11 +389,11 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [telegramReady, initData]);
+  }, [isTelegram, platformReady, initData]);
 
-  // Проверка привязки помещения и членства в группе
+  // Проверка привязки помещения
   async function loadMembership(data = initData) {
-    if (!data) return;
+    if (!data || !platform) return;
 
     setMembershipLoading(true);
     setMembershipError(false);
@@ -363,15 +401,15 @@ export default function Home() {
 
     try {
       const response = await fetch(
-        `/api/unit?initData=${encodeURIComponent(data)}`
+        `${apiPrefix}/unit?initData=${encodeURIComponent(data)}`
       );
 
       const result = await response.json();
 
-      // Telegram подтвердил, что пользователь не состоит в группе
       if (
-        response.status === 403 ||
-        result.code === "GROUP_MEMBERSHIP_REQUIRED"
+        isTelegram &&
+        (response.status === 403 ||
+          result.code === "GROUP_MEMBERSHIP_REQUIRED")
       ) {
         setGroupAccessDenied(true);
         setMembership(null);
@@ -394,14 +432,15 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (telegramReady && initData) {
+    if (platformReady && initData && platform) {
       loadMembership(initData);
     }
-  }, [telegramReady, initData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [platformReady, initData, platform]);
 
   // Привязка помещения
   async function connectUnit() {
-    if (!initData || !telegramReady) {
+    if (!initData || !platformReady || !platform) {
       return;
     }
 
@@ -426,7 +465,7 @@ export default function Home() {
     setMessage("");
 
     try {
-      const response = await fetch("/api/unit", {
+      const response = await fetch(`${apiPrefix}/unit`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -441,8 +480,9 @@ export default function Home() {
       const result = await response.json();
 
       if (
-        response.status === 403 ||
-        result.code === "GROUP_MEMBERSHIP_REQUIRED"
+        isTelegram &&
+        (response.status === 403 ||
+          result.code === "GROUP_MEMBERSHIP_REQUIRED")
       ) {
         setGroupAccessDenied(true);
         setMembership(null);
@@ -507,16 +547,19 @@ export default function Home() {
     setMessage("");
 
     try {
-      const response = await fetch("/api/bookings/cancel", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          initData,
-          bookingId: booking.id,
-        }),
-      });
+      const response = await fetch(
+        `${apiPrefix}/bookings/cancel`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            initData,
+            bookingId: booking.id,
+          }),
+        }
+      );
 
       const result = await response.json();
 
@@ -618,22 +661,44 @@ export default function Home() {
       return;
     }
 
+    if (isMax && !membership?.unitId) {
+      setMessage(
+        "Не удалось определить помещение. Обновите привязку в профиле."
+      );
+      return;
+    }
+
     setBookingSubmitting(true);
     setMessage("");
 
     try {
-      const response = await fetch("/api/bookings", {
+      const bookingUrl = isMax
+        ? "/api/max/bookings"
+        : "/api/bookings";
+
+      const body = isMax
+        ? {
+            initData,
+            unitId: membership?.unitId,
+            date: selectedDate,
+            time: `${String(selectedStart).padStart(2, "0")}:00`,
+            duration,
+            gazeboNumber: selectedGazebo,
+          }
+        : {
+            initData,
+            bookingDate: selectedDate,
+            startTime: `${String(selectedStart).padStart(2, "0")}:00`,
+            durationHours: duration,
+            gazeboNumber: selectedGazebo,
+          };
+
+      const response = await fetch(bookingUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          initData,
-          bookingDate: selectedDate,
-          startTime: `${String(selectedStart).padStart(2, "0")}:00`,
-          durationHours: duration,
-          gazeboNumber: selectedGazebo,
-        }),
+        body: JSON.stringify(body),
       });
 
       const result = await response.json();
@@ -645,7 +710,9 @@ export default function Home() {
       }
 
       const gazeboNumber =
-        result.booking?.gazebo_number ?? selectedGazebo;
+        result.booking?.gazebo_number ??
+        result.result?.gazebo_number ??
+        selectedGazebo;
 
       setMessage(
         `Бронирование успешно создано! Вам назначена беседка №${gazeboNumber}.`
@@ -700,22 +767,22 @@ export default function Home() {
         </header>
 
         <div className="p-4">
-          {/* Подключение Telegram */}
-          {telegramChecking && (
+          {/* Подключение платформы */}
+          {platformChecking && (
             <div className="mb-5 rounded-xl bg-blue-50 p-4 text-sm text-blue-900">
-              Подключаемся к Telegram...
+              Подключаем приложение...
             </div>
           )}
 
-          {!telegramChecking && !telegramReady && (
+          {!platformChecking && !platformReady && (
             <div className="mb-5 rounded-xl bg-amber-100 p-4 text-sm font-medium text-amber-900">
-              Не удалось подключиться к Telegram. Закройте приложение и
-              откройте его снова через бота.
+              Не удалось подключиться к приложению. Закройте его и откройте
+              снова через бота.
             </div>
           )}
 
-          {/* Экран для пользователя, не состоящего в группе */}
-          {telegramReady && groupAccessDenied && (
+          {/* Экран для пользователя Telegram, не состоящего в группе */}
+          {platformReady && isTelegram && groupAccessDenied && (
             <section className="my-4 rounded-2xl border-2 border-red-200 bg-red-50 p-6 text-center">
               <div className="text-5xl">🚫</div>
 
@@ -753,8 +820,8 @@ export default function Home() {
             </section>
           )}
 
-          {/* Остальная часть приложения доступна только после проверки группы */}
-          {telegramReady && !groupAccessDenied && (
+          {/* Основная часть приложения */}
+          {platformReady && !(isTelegram && groupAccessDenied) && (
             <>
               <a
                 href="/profile"
@@ -763,7 +830,7 @@ export default function Home() {
                 👤 Мой профиль
               </a>
 
-              {isAdmin && (
+              {isTelegram && isAdmin && (
                 <a
                   href="/admin"
                   className="mb-5 block w-full rounded-xl bg-amber-500 py-3 text-center font-bold text-white active:bg-amber-600"
@@ -772,7 +839,7 @@ export default function Home() {
                 </a>
               )}
 
-              {adminChecking && (
+              {isTelegram && adminChecking && (
                 <div className="mb-5 text-center text-xs text-slate-500">
                   Проверяем права администратора...
                 </div>
