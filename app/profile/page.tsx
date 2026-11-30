@@ -1,30 +1,987 @@
 "use client";
 
+import { useCallback, useEffect, useState } from "react";
+
+type Platform = "telegram" | "max";
+type UnitType = "flat" | "apartment";
+
+type WebApp = {
+  initData?: string;
+  ready?: () => void;
+  expand?: () => void;
+};
+
+type Membership = {
+  id: number;
+  status: "active" | "pending";
+  unitType: UnitType;
+  unitNumber: number;
+};
+
+type UnitRequest = {
+  id: number;
+  platform: Platform;
+  unitId: number;
+  firstName: string;
+  unitType: UnitType | null;
+  unitNumber: number | null;
+  createdAt?: string;
+};
+
+type UnitMember = {
+  id: number;
+  platform: Platform;
+  firstName: string;
+  createdAt?: string;
+};
+
+async function readResponse(response: Response) {
+  const text = await response.text();
+
+  let result: any;
+
+  try {
+    result = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error("Сервер вернул некорректный ответ.");
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      result?.error ||
+        result?.message ||
+        `Ошибка сервера (${response.status})`
+    );
+  }
+
+  return result;
+}
+
 export default function ProfilePage() {
+  const [platform, setPlatform] = useState<Platform | null>(null);
+  const [initData, setInitData] = useState("");
+  const [appReady, setAppReady] = useState(false);
+  const [checking, setChecking] = useState(true);
+
+  const [membership, setMembership] = useState<Membership | null>(null);
+  const [membershipLoading, setMembershipLoading] = useState(true);
+
+  const [unitType, setUnitType] = useState<UnitType>("flat");
+  const [unitNumber, setUnitNumber] = useState("");
+
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const [requests, setRequests] = useState<UnitRequest[]>([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+
+  const [members, setMembers] = useState<UnitMember[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [deletingMemberId, setDeletingMemberId] =
+    useState<number | null>(null);
+
+  const api = platform === "max" ? "/api/max" : "/api";
+  const maxNumber = unitType === "flat" ? 136 : 56;
+  const platformTitle = platform === "max" ? "MAX" : "Telegram";
+
+  // Определение платформы
+  useEffect(() => {
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    function initialize() {
+      if (cancelled) return;
+
+      try {
+        const appWindow = window as unknown as {
+          Telegram?: { WebApp?: WebApp };
+          WebApp?: WebApp;
+        };
+
+        const telegram = appWindow.Telegram?.WebApp;
+        const max = appWindow.WebApp;
+
+        let detectedPlatform: Platform | null = null;
+        let app: WebApp | undefined;
+
+        if (telegram?.initData) {
+          detectedPlatform = "telegram";
+          app = telegram;
+        } else if (max?.initData) {
+          detectedPlatform = "max";
+          app = max;
+        }
+
+        if (!detectedPlatform || !app?.initData) {
+          attempts++;
+
+          if (attempts < 50) {
+            timer = setTimeout(initialize, 200);
+            return;
+          }
+
+          setError(
+            "Не удалось получить данные приложения. Закройте профиль и откройте его снова через MAX или Telegram."
+          );
+          setChecking(false);
+          setMembershipLoading(false);
+          return;
+        }
+
+        try {
+          app.ready?.();
+          app.expand?.();
+        } catch (bridgeError) {
+          console.warn("Ошибка MAX/Telegram Bridge:", bridgeError);
+        }
+
+        setPlatform(detectedPlatform);
+        setInitData(app.initData);
+        setAppReady(true);
+        setChecking(false);
+      } catch (initializationError) {
+        console.error("Ошибка инициализации профиля:", initializationError);
+
+        setError("Не удалось запустить профиль.");
+        setChecking(false);
+        setMembershipLoading(false);
+      }
+    }
+
+    initialize();
+
+    return () => {
+      cancelled = true;
+
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, []);
+
+  // Авторизация MAX
+  const authenticateMax = useCallback(async (data: string) => {
+    const response = await fetch("/api/max/auth", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ initData: data }),
+    });
+
+    const result = await readResponse(response);
+
+    if (!result.success) {
+      throw new Error(
+        result.error || "Не удалось авторизоваться в MAX."
+      );
+    }
+  }, []);
+
+  // Загрузка привязки помещения
+  const loadMembership = useCallback(
+    async (data: string, currentPlatform: Platform) => {
+      const currentApi =
+        currentPlatform === "max" ? "/api/max" : "/api";
+
+      const response = await fetch(
+        `${currentApi}/unit?initData=${encodeURIComponent(data)}`
+      );
+
+      const result = await readResponse(response);
+
+      if (!result.success) {
+        throw new Error(
+          result.error || "Не удалось загрузить привязку."
+        );
+      }
+
+      setMembership(result.membership ?? null);
+    },
+    []
+  );
+
+  // Загрузка заявок
+  const loadRequests = useCallback(
+    async (data: string, currentPlatform: Platform) => {
+      const currentApi =
+        currentPlatform === "max" ? "/api/max" : "/api";
+
+      setRequestsLoading(true);
+
+      try {
+        const response = await fetch(
+          `${currentApi}/unit-requests?initData=${encodeURIComponent(data)}`
+        );
+
+        const result = await readResponse(response);
+
+        setRequests(result.requests ?? []);
+      } finally {
+        setRequestsLoading(false);
+      }
+    },
+    []
+  );
+
+  // Загрузка участников помещения
+  const loadMembers = useCallback(
+    async (data: string, currentPlatform: Platform) => {
+      const currentApi =
+        currentPlatform === "max" ? "/api/max" : "/api";
+
+      setMembersLoading(true);
+
+      try {
+        const response = await fetch(
+          `${currentApi}/unit/members?initData=${encodeURIComponent(data)}`
+        );
+
+        const result = await readResponse(response);
+
+        if (!result.success) {
+          throw new Error(
+            result.error || "Не удалось загрузить участников."
+          );
+        }
+
+        setMembers(result.members ?? []);
+      } finally {
+        setMembersLoading(false);
+      }
+    },
+    []
+  );
+
+  // Первоначальная загрузка профиля
+  useEffect(() => {
+    if (!appReady || !initData || !platform) return;
+
+    const currentPlatform = platform;
+    let cancelled = false;
+
+    async function initializeProfile() {
+      setMembershipLoading(true);
+      setError("");
+
+      try {
+        if (currentPlatform === "max") {
+          await authenticateMax(initData);
+        }
+
+        if (cancelled) return;
+
+        await loadMembership(initData, currentPlatform);
+
+        if (cancelled) return;
+
+        await loadRequests(initData, currentPlatform);
+      } catch (loadError) {
+        console.error("Ошибка загрузки профиля:", loadError);
+
+        if (!cancelled) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Не удалось загрузить профиль."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setMembershipLoading(false);
+        }
+      }
+    }
+
+    initializeProfile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    appReady,
+    initData,
+    platform,
+    authenticateMax,
+    loadMembership,
+    loadRequests,
+  ]);
+
+  // Загрузка участников после получения активной привязки
+  useEffect(() => {
+    if (
+      !appReady ||
+      !initData ||
+      !platform ||
+      membershipLoading
+    ) {
+      return;
+    }
+
+    const currentPlatform = platform;
+    let cancelled = false;
+
+    async function initializeMembers() {
+      if (membership?.status !== "active") {
+        setMembers([]);
+        return;
+      }
+
+      try {
+        await loadMembers(initData, currentPlatform);
+      } catch (loadError) {
+        console.error("Ошибка загрузки участников:", loadError);
+
+        if (!cancelled) {
+          setMessage(
+            loadError instanceof Error
+              ? loadError.message
+              : "Не удалось загрузить участников."
+          );
+        }
+      }
+    }
+
+    initializeMembers();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    appReady,
+    initData,
+    platform,
+    membership,
+    membershipLoading,
+    loadMembers,
+  ]);
+
+  // Обновление профиля
+  async function reloadProfile() {
+    if (!initData || !platform) return;
+
+    const currentPlatform = platform;
+
+    setError("");
+    setMessage("");
+    setMembershipLoading(true);
+
+    try {
+      if (currentPlatform === "max") {
+        await authenticateMax(initData);
+      }
+
+      await loadMembership(initData, currentPlatform);
+      await loadRequests(initData, currentPlatform);
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : "Не удалось обновить профиль."
+      );
+    } finally {
+      setMembershipLoading(false);
+    }
+  }
+
+  // Привязка помещения
+  async function connectUnit() {
+    if (!initData || !platform) return;
+
+    const currentPlatform = platform;
+    const currentApi =
+      currentPlatform === "max" ? "/api/max" : "/api";
+
+    if (!unitNumber) {
+      setMessage("Выберите номер помещения.");
+      return;
+    }
+
+    const number = Number(unitNumber);
+
+    if (
+      !Number.isInteger(number) ||
+      number < 1 ||
+      number > maxNumber
+    ) {
+      setMessage(`Выберите номер от 1 до ${maxNumber}.`);
+      return;
+    }
+
+    setMembershipLoading(true);
+    setMessage("");
+    setError("");
+
+    try {
+      const response = await fetch(`${currentApi}/unit`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          unitType,
+          unitNumber: number,
+        }),
+      });
+
+      const result = await readResponse(response);
+
+      if (!result.success) {
+        throw new Error(
+          result.error || "Не удалось привязать помещение."
+        );
+      }
+
+      setMessage(result.message || "Заявка отправлена.");
+
+      await loadMembership(initData, currentPlatform);
+      await loadRequests(initData, currentPlatform);
+    } catch (connectError) {
+      setMessage(
+        connectError instanceof Error
+          ? connectError.message
+          : "Произошла ошибка."
+      );
+    } finally {
+      setMembershipLoading(false);
+    }
+  }
+
+  // Отвязка помещения
+  async function disconnectUnit() {
+    if (!initData || !platform) return;
+
+    const currentPlatform = platform;
+    const currentApi =
+      currentPlatform === "max" ? "/api/max" : "/api";
+
+    if (
+      !window.confirm(
+        "Вы действительно хотите отвязать помещение?"
+      )
+    ) {
+      return;
+    }
+
+    setMembershipLoading(true);
+    setMessage("");
+    setError("");
+
+    try {
+      const response = await fetch(`${currentApi}/unit`, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ initData }),
+      });
+
+      const result = await readResponse(response);
+
+      if (!result.success) {
+        throw new Error(
+          result.error || "Не удалось отвязать помещение."
+        );
+      }
+
+      setMessage(result.message || "Помещение отвязано.");
+
+      await loadMembership(initData, currentPlatform);
+      await loadRequests(initData, currentPlatform);
+    } catch (disconnectError) {
+      setMessage(
+        disconnectError instanceof Error
+          ? disconnectError.message
+          : "Произошла ошибка."
+      );
+    } finally {
+      setMembershipLoading(false);
+    }
+  }
+
+  // Удаление участника
+  async function removeMember(member: UnitMember) {
+    if (!initData || !platform) return;
+
+    const currentPlatform = platform;
+    const currentApi =
+      currentPlatform === "max" ? "/api/max" : "/api";
+
+    const memberPlatform = member.platform || "telegram";
+
+    if (
+      !window.confirm(
+        `Удалить привязку пользователя "${member.firstName}" (${memberPlatform === "max" ? "MAX" : "Telegram"})?`
+      )
+    ) {
+      return;
+    }
+
+    setDeletingMemberId(member.id);
+    setMessage("");
+
+    try {
+      const response = await fetch(`${currentApi}/unit/members`, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          memberId: member.id,
+          memberPlatform,
+        }),
+      });
+
+      const result = await readResponse(response);
+
+      if (!result.success) {
+        throw new Error(
+          result.error || "Не удалось удалить участника."
+        );
+      }
+
+      setMessage(
+        result.message || "Привязка участника удалена."
+      );
+
+      await loadMembers(initData, currentPlatform);
+    } catch (removeError) {
+      setMessage(
+        removeError instanceof Error
+          ? removeError.message
+          : "Не удалось удалить участника."
+      );
+    } finally {
+      setDeletingMemberId(null);
+    }
+  }
+
+  // Подтверждение или отклонение заявки
+  async function handleRequest(
+    request: UnitRequest,
+    action: "approve" | "reject"
+  ) {
+    if (!initData || !platform) return;
+
+    const currentPlatform = platform;
+    const currentApi =
+      currentPlatform === "max" ? "/api/max" : "/api";
+
+    setMessage("");
+    setError("");
+
+    try {
+      const response = await fetch(`${currentApi}/unit-requests`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          requestId: request.id,
+          action,
+          platform: request.platform,
+        }),
+      });
+
+      const result = await readResponse(response);
+
+      if (!result.success) {
+        throw new Error(
+          result.error || "Не удалось обработать заявку."
+        );
+      }
+
+      setMessage(result.message || "Заявка обработана.");
+
+      await loadMembership(initData, currentPlatform);
+      await loadRequests(initData, currentPlatform);
+
+      if (membership?.status === "active") {
+        await loadMembers(initData, currentPlatform);
+      }
+    } catch (requestError) {
+      setMessage(
+        requestError instanceof Error
+          ? requestError.message
+          : "Произошла ошибка."
+      );
+    }
+  }
+
+  const unitTitle =
+    membership?.unitType === "flat"
+      ? "Квартира"
+      : "Апартамент";
+
+  const platformLabel = (value: Platform) =>
+    value === "max" ? "MAX" : "Telegram";
+
   return (
-    <main className="flex min-h-screen items-center justify-center bg-green-50 p-6">
-      <div className="w-full max-w-md rounded-3xl bg-white p-8 text-center shadow-lg">
-        <div className="text-6xl">✅</div>
+    <main className="min-h-screen bg-slate-100 px-3 py-6">
+      <div className="mx-auto max-w-md overflow-hidden rounded-3xl bg-white shadow-lg">
+        <header className="bg-green-800 px-5 py-7 text-center text-white">
+          <div className="text-4xl">👤</div>
 
-        <h1 className="mt-5 text-2xl font-bold text-green-900">
-          Тест профиля MAX
-        </h1>
+          <h1 className="mt-2 text-2xl font-bold">
+            Мой профиль
+          </h1>
 
-        <p className="mt-4 text-base text-slate-700">
-          Если вы видите этот экран, значит MAX успешно открывает страницу
-          /profile.
-        </p>
+          <p className="mt-2 text-sm text-green-100">
+            Управление привязкой помещения
+          </p>
 
-        <p className="mt-5 text-sm text-slate-500">
-          Проверка маршрутизации завершена.
-        </p>
+          {platform && (
+            <p className="mt-3 inline-block rounded-full bg-green-700 px-4 py-1 text-xs font-bold">
+              Вы вошли через {platformTitle}
+            </p>
+          )}
+        </header>
 
-        <a
-          href="/"
-          className="mt-7 block w-full rounded-xl bg-green-800 py-3 font-bold text-white"
-        >
-          Вернуться к бронированию
-        </a>
+        <div className="p-4">
+          <a
+            href="/"
+            className="mb-5 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
+          >
+            ← Вернуться к бронированию
+          </a>
+
+          {checking && (
+            <div className="rounded-xl bg-blue-50 p-4 text-sm font-medium text-blue-900">
+              Подключаемся к приложению...
+            </div>
+          )}
+
+          {!checking && !appReady && (
+            <div className="rounded-xl bg-red-50 p-4 text-sm font-medium text-red-900">
+              {error || "Не удалось подключиться к приложению."}
+            </div>
+          )}
+
+          {appReady && membershipLoading && (
+            <div className="rounded-xl bg-blue-50 p-4 text-sm font-medium text-blue-900">
+              Загружаем профиль...
+            </div>
+          )}
+
+          {error && appReady && (
+            <div className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4 text-sm font-medium text-red-900">
+              {error}
+
+              <button
+                type="button"
+                onClick={reloadProfile}
+                className="mt-3 block w-full rounded-xl bg-red-700 py-3 font-bold text-white"
+              >
+                Попробовать снова
+              </button>
+            </div>
+          )}
+
+          {appReady &&
+            !membershipLoading &&
+            !error &&
+            membership?.status === "active" && (
+              <>
+                <section className="rounded-2xl border border-green-300 bg-green-50 p-5">
+                  <div className="text-center text-4xl">🏠</div>
+
+                  <h2 className="mt-3 text-center text-lg font-bold text-green-950">
+                    Помещение привязано
+                  </h2>
+
+                  <div className="mt-4 rounded-xl bg-white p-4 text-center">
+                    <p className="text-sm font-medium text-slate-700">
+                      Ваше помещение
+                    </p>
+
+                    <p className="mt-2 text-2xl font-bold text-slate-900">
+                      {unitTitle} №{membership.unitNumber}
+                    </p>
+                  </div>
+
+                  <p className="mt-4 text-sm font-medium text-green-950">
+                    Вы можете бронировать беседки.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={disconnectUnit}
+                    className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
+                  >
+                    Отвязать помещение
+                  </button>
+                </section>
+
+                <section className="mt-6 rounded-2xl border border-purple-300 bg-purple-50 p-5">
+                  <div className="text-center text-3xl">👥</div>
+
+                  <h2 className="mt-3 text-center text-lg font-bold text-purple-950">
+                    Участники помещения
+                  </h2>
+
+                  <p className="mt-2 text-center text-sm text-purple-900">
+                    Здесь отображаются привязанные аккаунты Telegram и MAX.
+                  </p>
+
+                  {membersLoading && (
+                    <p className="mt-4 text-center text-sm text-purple-900">
+                      Загружаем участников...
+                    </p>
+                  )}
+
+                  {!membersLoading && members.length === 0 && (
+                    <div className="mt-4 rounded-xl bg-white p-4 text-center">
+                      <p className="text-sm font-medium text-slate-700">
+                        Других привязанных участников пока нет.
+                      </p>
+                    </div>
+                  )}
+
+                  {!membersLoading &&
+                    members.map((member) => (
+                      <div
+                        key={`${member.platform}-${member.id}`}
+                        className="mt-4 rounded-xl border border-purple-200 bg-white p-4"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-purple-100 text-xl">
+                            👤
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <p className="break-words font-bold text-slate-900">
+                              {member.firstName || "Жилец"}
+                            </p>
+
+                            <p className="mt-1 text-xs font-medium text-purple-800">
+                              {platformLabel(member.platform)} · Аккаунт привязан
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeMember(member)}
+                          disabled={deletingMemberId === member.id}
+                          className="mt-4 w-full rounded-xl border-2 border-red-600 bg-white py-3 font-bold text-red-700 disabled:opacity-50"
+                        >
+                          {deletingMemberId === member.id
+                            ? "Удаляем..."
+                            : "Удалить привязку"}
+                        </button>
+                      </div>
+                    ))}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (platform) {
+                        loadMembers(initData, platform);
+                      }
+                    }}
+                    disabled={membersLoading}
+                    className="mt-4 w-full rounded-xl bg-purple-800 py-3 font-bold text-white disabled:opacity-50"
+                  >
+                    Обновить список
+                  </button>
+                </section>
+              </>
+            )}
+
+          {appReady &&
+            !membershipLoading &&
+            !error &&
+            membership?.status === "pending" && (
+              <section className="rounded-2xl border border-amber-300 bg-amber-50 p-5">
+                <div className="text-center text-4xl">⏳</div>
+
+                <h2 className="mt-3 text-center text-lg font-bold text-amber-950">
+                  Ожидается подтверждение
+                </h2>
+
+                <p className="mt-3 text-sm font-medium text-amber-950">
+                  Ваша заявка на привязку помещения отправлена.
+                  Владелец первого аккаунта должен подтвердить заявку.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={disconnectUnit}
+                  className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
+                >
+                  Отменить привязку
+                </button>
+              </section>
+            )}
+
+          {appReady &&
+            !membershipLoading &&
+            !error &&
+            !membership && (
+              <section className="rounded-2xl border border-slate-300 bg-white p-5">
+                <div className="text-center text-4xl">🏠</div>
+
+                <h2 className="mt-3 text-center text-lg font-bold text-slate-900">
+                  Привязать помещение
+                </h2>
+
+                <p className="mt-3 text-sm font-medium text-slate-800">
+                  Укажите квартиру или апартамент, в котором вы проживаете.
+                </p>
+
+                <label className="mt-5 block text-sm font-bold text-slate-900">
+                  Тип помещения
+                </label>
+
+                <select
+                  value={unitType}
+                  onChange={(event) => {
+                    setUnitType(event.target.value as UnitType);
+                    setUnitNumber("");
+                    setMessage("");
+                  }}
+                  className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
+                >
+                  <option value="flat">Квартира</option>
+                  <option value="apartment">Апартамент</option>
+                </select>
+
+                <label className="mt-4 block text-sm font-bold text-slate-900">
+                  Номер помещения
+                </label>
+
+                <select
+                  value={unitNumber}
+                  onChange={(event) => {
+                    setUnitNumber(event.target.value);
+                    setMessage("");
+                  }}
+                  className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
+                >
+                  <option value="">Выберите номер</option>
+
+                  {Array.from(
+                    { length: maxNumber },
+                    (_, index) => index + 1
+                  ).map((number) => (
+                    <option key={number} value={String(number)}>
+                      {number}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={connectUnit}
+                  disabled={membershipLoading || !unitNumber}
+                  className="mt-5 w-full rounded-xl bg-green-800 py-3 font-bold text-white disabled:bg-slate-400"
+                >
+                  Привязать помещение
+                </button>
+              </section>
+            )}
+
+          {appReady && (
+            <section className="mt-6 rounded-2xl border border-blue-300 bg-blue-50 p-5">
+              <h2 className="text-lg font-bold text-blue-950">
+                Заявки на привязку
+              </h2>
+
+              <p className="mt-2 text-sm font-medium text-blue-900">
+                Здесь отображаются заявки от пользователей Telegram и MAX.
+              </p>
+
+              {requestsLoading && (
+                <p className="mt-4 text-sm text-blue-900">
+                  Загружаем заявки...
+                </p>
+              )}
+
+              {!requestsLoading && requests.length === 0 && (
+                <p className="mt-4 text-sm text-slate-700">
+                  Новых заявок нет.
+                </p>
+              )}
+
+              {!requestsLoading &&
+                requests.map((request) => {
+                  const requestUnitTitle =
+                    request.unitType === "flat"
+                      ? "Квартира"
+                      : request.unitType === "apartment"
+                        ? "Апартамент"
+                        : "Помещение";
+
+                  return (
+                    <div
+                      key={`${request.platform}-${request.id}`}
+                      className="mt-4 rounded-xl border border-blue-200 bg-white p-4"
+                    >
+                      <p className="font-bold text-slate-900">
+                        Заявка #{request.id}
+                      </p>
+
+                      <p className="mt-1 text-xs font-medium text-blue-800">
+                        Отправлена через {platformLabel(request.platform)}
+                      </p>
+
+                      <div className="mt-3 rounded-xl bg-slate-50 p-3">
+                        <p className="text-sm text-slate-600">
+                          Кто отправил заявку:
+                        </p>
+
+                        <p className="mt-1 text-lg font-bold text-slate-900">
+                          {request.firstName || "Имя не указано"}
+                        </p>
+
+                        <p className="mt-3 text-sm text-slate-600">
+                          На привязку помещения:
+                        </p>
+
+                        <p className="mt-1 font-bold text-slate-900">
+                          {request.unitNumber !== null
+                            ? `${requestUnitTitle} №${request.unitNumber}`
+                            : "Номер не указан"}
+                        </p>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequest(request, "approve")
+                          }
+                          className="rounded-xl bg-green-800 py-3 font-bold text-white"
+                        >
+                          Подтвердить
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequest(request, "reject")
+                          }
+                          className="rounded-xl bg-red-700 py-3 font-bold text-white"
+                        >
+                          Отклонить
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </section>
+          )}
+
+          {message && (
+            <div className="mt-5 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm font-medium text-blue-900">
+              {message}
+            </div>
+          )}
+        </div>
       </div>
     </main>
   );
