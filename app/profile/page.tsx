@@ -35,6 +35,11 @@ type UnitMember = {
   createdAt?: string;
 };
 
+type Confirmation =
+  | { type: "disconnect" }
+  | { type: "removeMember"; member: UnitMember }
+  | null;
+
 async function readResponse(response: Response) {
   const text = await response.text();
 
@@ -77,8 +82,14 @@ export default function ProfilePage() {
 
   const [members, setMembers] = useState<UnitMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
+
   const [deletingMemberId, setDeletingMemberId] =
     useState<number | null>(null);
+
+  const [confirmation, setConfirmation] =
+    useState<Confirmation>(null);
+
+  const [actionLoading, setActionLoading] = useState(false);
 
   const api = platform === "max" ? "/api/max" : "/api";
   const maxNumber = unitType === "flat" ? 136 : 56;
@@ -133,7 +144,7 @@ export default function ProfilePage() {
           app.ready?.();
           app.expand?.();
         } catch (bridgeError) {
-          console.warn("Ошибка MAX/Telegram Bridge:", bridgeError);
+          console.warn("Ошибка Bridge:", bridgeError);
         }
 
         setPlatform(detectedPlatform);
@@ -141,8 +152,7 @@ export default function ProfilePage() {
         setAppReady(true);
         setChecking(false);
       } catch (initializationError) {
-        console.error("Ошибка инициализации профиля:", initializationError);
-
+        console.error(initializationError);
         setError("Не удалось запустить профиль.");
         setChecking(false);
         setMembershipLoading(false);
@@ -153,10 +163,7 @@ export default function ProfilePage() {
 
     return () => {
       cancelled = true;
-
-      if (timer) {
-        clearTimeout(timer);
-      }
+      if (timer) clearTimeout(timer);
     };
   }, []);
 
@@ -164,22 +171,18 @@ export default function ProfilePage() {
   const authenticateMax = useCallback(async (data: string) => {
     const response = await fetch("/api/max/auth", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ initData: data }),
     });
 
     const result = await readResponse(response);
 
     if (!result.success) {
-      throw new Error(
-        result.error || "Не удалось авторизоваться в MAX."
-      );
+      throw new Error(result.error || "Не удалось авторизоваться в MAX.");
     }
   }, []);
 
-  // Загрузка привязки помещения
+  // Загрузка привязки
   const loadMembership = useCallback(
     async (data: string, currentPlatform: Platform) => {
       const currentApi =
@@ -192,9 +195,7 @@ export default function ProfilePage() {
       const result = await readResponse(response);
 
       if (!result.success) {
-        throw new Error(
-          result.error || "Не удалось загрузить привязку."
-        );
+        throw new Error(result.error || "Не удалось загрузить привязку.");
       }
 
       setMembership(result.membership ?? null);
@@ -216,7 +217,6 @@ export default function ProfilePage() {
         );
 
         const result = await readResponse(response);
-
         setRequests(result.requests ?? []);
       } finally {
         setRequestsLoading(false);
@@ -225,7 +225,7 @@ export default function ProfilePage() {
     []
   );
 
-  // Загрузка участников помещения
+  // Загрузка участников
   const loadMembers = useCallback(
     async (data: string, currentPlatform: Platform) => {
       const currentApi =
@@ -241,9 +241,7 @@ export default function ProfilePage() {
         const result = await readResponse(response);
 
         if (!result.success) {
-          throw new Error(
-            result.error || "Не удалось загрузить участников."
-          );
+          throw new Error(result.error || "Не удалось загрузить участников.");
         }
 
         setMembers(result.members ?? []);
@@ -254,7 +252,7 @@ export default function ProfilePage() {
     []
   );
 
-  // Первоначальная загрузка профиля
+  // Первоначальная загрузка
   useEffect(() => {
     if (!appReady || !initData || !platform) return;
 
@@ -288,9 +286,7 @@ export default function ProfilePage() {
           );
         }
       } finally {
-        if (!cancelled) {
-          setMembershipLoading(false);
-        }
+        if (!cancelled) setMembershipLoading(false);
       }
     }
 
@@ -308,7 +304,7 @@ export default function ProfilePage() {
     loadRequests,
   ]);
 
-  // Загрузка участников после получения активной привязки
+  // Загрузка участников
   useEffect(() => {
     if (
       !appReady ||
@@ -331,8 +327,6 @@ export default function ProfilePage() {
       try {
         await loadMembers(initData, currentPlatform);
       } catch (loadError) {
-        console.error("Ошибка загрузки участников:", loadError);
-
         if (!cancelled) {
           setMessage(
             loadError instanceof Error
@@ -416,9 +410,7 @@ export default function ProfilePage() {
     try {
       const response = await fetch(`${currentApi}/unit`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           initData,
           unitType,
@@ -429,9 +421,7 @@ export default function ProfilePage() {
       const result = await readResponse(response);
 
       if (!result.success) {
-        throw new Error(
-          result.error || "Не удалось привязать помещение."
-        );
+        throw new Error(result.error || "Не удалось привязать помещение.");
       }
 
       setMessage(result.message || "Заявка отправлена.");
@@ -451,41 +441,30 @@ export default function ProfilePage() {
 
   // Отвязка помещения
   async function disconnectUnit() {
-    if (!initData || !platform) return;
+    if (!initData || !platform || actionLoading) return;
 
     const currentPlatform = platform;
     const currentApi =
       currentPlatform === "max" ? "/api/max" : "/api";
 
-    if (
-      !window.confirm(
-        "Вы действительно хотите отвязать помещение?"
-      )
-    ) {
-      return;
-    }
-
-    setMembershipLoading(true);
+    setActionLoading(true);
     setMessage("");
     setError("");
 
     try {
       const response = await fetch(`${currentApi}/unit`, {
         method: "DELETE",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ initData }),
       });
 
       const result = await readResponse(response);
 
       if (!result.success) {
-        throw new Error(
-          result.error || "Не удалось отвязать помещение."
-        );
+        throw new Error(result.error || "Не удалось отвязать помещение.");
       }
 
+      setConfirmation(null);
       setMessage(result.message || "Помещение отвязано.");
 
       await loadMembership(initData, currentPlatform);
@@ -497,13 +476,13 @@ export default function ProfilePage() {
           : "Произошла ошибка."
       );
     } finally {
-      setMembershipLoading(false);
+      setActionLoading(false);
     }
   }
 
-  // Удаление участника
+  // Удаление другого участника
   async function removeMember(member: UnitMember) {
-    if (!initData || !platform) return;
+    if (!initData || !platform || actionLoading) return;
 
     const currentPlatform = platform;
     const currentApi =
@@ -511,23 +490,15 @@ export default function ProfilePage() {
 
     const memberPlatform = member.platform || "telegram";
 
-    if (
-      !window.confirm(
-        `Удалить привязку пользователя "${member.firstName}" (${memberPlatform === "max" ? "MAX" : "Telegram"})?`
-      )
-    ) {
-      return;
-    }
-
+    setActionLoading(true);
     setDeletingMemberId(member.id);
     setMessage("");
+    setError("");
 
     try {
       const response = await fetch(`${currentApi}/unit/members`, {
         method: "DELETE",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           initData,
           memberId: member.id,
@@ -538,14 +509,11 @@ export default function ProfilePage() {
       const result = await readResponse(response);
 
       if (!result.success) {
-        throw new Error(
-          result.error || "Не удалось удалить участника."
-        );
+        throw new Error(result.error || "Не удалось удалить участника.");
       }
 
-      setMessage(
-        result.message || "Привязка участника удалена."
-      );
+      setConfirmation(null);
+      setMessage(result.message || "Привязка участника удалена.");
 
       await loadMembers(initData, currentPlatform);
     } catch (removeError) {
@@ -555,11 +523,12 @@ export default function ProfilePage() {
           : "Не удалось удалить участника."
       );
     } finally {
+      setActionLoading(false);
       setDeletingMemberId(null);
     }
   }
 
-  // Подтверждение или отклонение заявки
+  // Обработка заявки
   async function handleRequest(
     request: UnitRequest,
     action: "approve" | "reject"
@@ -576,9 +545,7 @@ export default function ProfilePage() {
     try {
       const response = await fetch(`${currentApi}/unit-requests`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           initData,
           requestId: request.id,
@@ -590,9 +557,7 @@ export default function ProfilePage() {
       const result = await readResponse(response);
 
       if (!result.success) {
-        throw new Error(
-          result.error || "Не удалось обработать заявку."
-        );
+        throw new Error(result.error || "Не удалось обработать заявку.");
       }
 
       setMessage(result.message || "Заявка обработана.");
@@ -709,7 +674,9 @@ export default function ProfilePage() {
 
                   <button
                     type="button"
-                    onClick={disconnectUnit}
+                    onClick={() =>
+                      setConfirmation({ type: "disconnect" })
+                    }
                     className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
                   >
                     Отвязать помещение
@@ -765,8 +732,13 @@ export default function ProfilePage() {
 
                         <button
                           type="button"
-                          onClick={() => removeMember(member)}
-                          disabled={deletingMemberId === member.id}
+                          onClick={() =>
+                            setConfirmation({
+                              type: "removeMember",
+                              member,
+                            })
+                          }
+                          disabled={actionLoading}
                           className="mt-4 w-full rounded-xl border-2 border-red-600 bg-white py-3 font-bold text-red-700 disabled:opacity-50"
                         >
                           {deletingMemberId === member.id
@@ -810,7 +782,9 @@ export default function ProfilePage() {
 
                 <button
                   type="button"
-                  onClick={disconnectUnit}
+                  onClick={() =>
+                    setConfirmation({ type: "disconnect" })
+                  }
                   className="mt-5 w-full rounded-xl border-2 border-red-700 bg-white py-3 font-bold text-red-800"
                 >
                   Отменить привязку
@@ -983,6 +957,63 @@ export default function ProfilePage() {
           )}
         </div>
       </div>
+
+      {/* Собственное окно подтверждения */}
+      {confirmation && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => {
+            if (!actionLoading) setConfirmation(null);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="text-center text-5xl">
+              {confirmation.type === "disconnect" ? "🏠" : "⚠️"}
+            </div>
+
+            <h2 className="mt-4 text-center text-xl font-bold text-slate-900">
+              {confirmation.type === "disconnect"
+                ? "Отвязать помещение?"
+                : "Удалить привязку?"}
+            </h2>
+
+            <p className="mt-3 text-center text-sm leading-6 text-slate-600">
+              {confirmation.type === "disconnect"
+                ? "Вы действительно хотите отвязать свой аккаунт от помещения? Для повторного бронирования потребуется снова привязать помещение."
+                : `Вы действительно хотите удалить привязку аккаунта пользователя «${confirmation.member.firstName || "Жилец"}» через ${confirmation.member.platform === "max" ? "MAX" : "Telegram"}?`}
+            </p>
+
+            <div className="mt-6 grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setConfirmation(null)}
+                className="rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-800 disabled:opacity-50"
+              >
+                Отмена
+              </button>
+
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => {
+                  if (confirmation.type === "disconnect") {
+                    disconnectUnit();
+                  } else {
+                    removeMember(confirmation.member);
+                  }
+                }}
+                className="rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
+              >
+                {actionLoading ? "Выполняем..." : "Подтвердить"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
