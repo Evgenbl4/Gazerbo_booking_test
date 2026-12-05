@@ -35,6 +35,18 @@ type UnitMember = {
   createdAt?: string;
 };
 
+type BookingHistoryItem = {
+  id: number;
+  gazeboNumber: number;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  status: "completed" | "cancelled";
+  cancelledAt: string | null;
+  cancelledByName: string | null;
+  cancelledByRole: string | null;
+};
+
 type Confirmation =
   | { type: "disconnect" }
   | { type: "removeMember"; member: UnitMember }
@@ -82,6 +94,10 @@ export default function ProfilePage() {
 
   const [members, setMembers] = useState<UnitMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
+
+  const [history, setHistory] = useState<BookingHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
 
   const [deletingMemberId, setDeletingMemberId] =
     useState<number | null>(null);
@@ -252,6 +268,44 @@ export default function ProfilePage() {
     []
   );
 
+  // Загрузка истории бронирований
+  const loadHistory = useCallback(
+    async (data: string, currentPlatform: Platform) => {
+      const currentApi =
+        currentPlatform === "max" ? "/api/max" : "/api";
+
+      setHistoryLoading(true);
+      setHistoryError("");
+
+      try {
+        const response = await fetch(
+          `${currentApi}/bookings/history?initData=${encodeURIComponent(data)}`
+        );
+
+        const result = await readResponse(response);
+
+        if (!result.success) {
+          throw new Error(
+            result.error || "Не удалось загрузить историю бронирований."
+          );
+        }
+
+        setHistory(result.history ?? []);
+      } catch (loadError) {
+        console.error("Ошибка загрузки истории:", loadError);
+
+        setHistoryError(
+          loadError instanceof Error
+            ? loadError.message
+            : "Не удалось загрузить историю бронирований."
+        );
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    []
+  );
+
   // Первоначальная загрузка
   useEffect(() => {
     if (!appReady || !initData || !platform) return;
@@ -349,6 +403,33 @@ export default function ProfilePage() {
     membership,
     membershipLoading,
     loadMembers,
+  ]);
+
+  // Автоматическая загрузка истории после получения привязки
+  useEffect(() => {
+    if (
+      !appReady ||
+      !initData ||
+      !platform ||
+      membershipLoading
+    ) {
+      return;
+    }
+
+    if (membership?.status !== "active") {
+      setHistory([]);
+      setHistoryError("");
+      return;
+    }
+
+    loadHistory(initData, platform);
+  }, [
+    appReady,
+    initData,
+    platform,
+    membership,
+    membershipLoading,
+    loadHistory,
   ]);
 
   // Обновление профиля
@@ -584,6 +665,20 @@ export default function ProfilePage() {
 
   const platformLabel = (value: Platform) =>
     value === "max" ? "MAX" : "Telegram";
+
+  // Форматирование даты
+  function formatBookingDate(value: string) {
+    const parts = value.split("-");
+
+    if (parts.length !== 3) return value;
+
+    return `${parts[2]}.${parts[1]}.${parts[0]}`;
+  }
+
+  // Форматирование времени
+  function formatBookingTime(value: string) {
+    return value.slice(0, 5);
+  }
 
   // Встроенное подтверждение отвязки
   function renderDisconnectConfirmation() {
@@ -1040,6 +1135,134 @@ export default function ProfilePage() {
                 })}
             </section>
           )}
+
+          {/* История бронирований */}
+          {appReady &&
+            !membershipLoading &&
+            !error &&
+            membership?.status === "active" && (
+              <section className="mt-6 rounded-2xl border border-slate-300 bg-slate-50 p-5">
+                <div className="text-center text-3xl">📚</div>
+
+                <h2 className="mt-3 text-center text-lg font-bold text-slate-950">
+                  История бронирований
+                </h2>
+
+                <p className="mt-2 text-center text-sm text-slate-600">
+                  Завершённые и отменённые бронирования вашего помещения.
+                </p>
+
+                {historyLoading && (
+                  <p className="mt-4 text-center text-sm text-slate-600">
+                    Загружаем историю...
+                  </p>
+                )}
+
+                {historyError && (
+                  <div className="mt-4 rounded-xl border border-red-300 bg-red-50 p-3">
+                    <p className="text-sm font-medium text-red-800">
+                      {historyError}
+                    </p>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (platform) {
+                          loadHistory(initData, platform);
+                        }
+                      }}
+                      disabled={historyLoading}
+                      className="mt-3 w-full rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
+                    >
+                      Повторить загрузку
+                    </button>
+                  </div>
+                )}
+
+                {!historyLoading &&
+                  !historyError &&
+                  history.length === 0 && (
+                    <div className="mt-4 rounded-xl bg-white p-4 text-center">
+                      <p className="text-sm font-medium text-slate-700">
+                        История бронирований пока пуста.
+                      </p>
+                    </div>
+                  )}
+
+                {!historyLoading &&
+                  history.map((booking) => (
+                    <div
+                      key={booking.id}
+                      className="mt-4 rounded-xl border border-slate-200 bg-white p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold text-slate-900">
+                          Беседка №{booking.gazeboNumber}
+                        </p>
+
+                        {booking.status === "completed" ? (
+                          <span className="rounded-full bg-green-100 px-3 py-1 text-xs font-bold text-green-800">
+                            Завершено
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-bold text-red-800">
+                            Отменено
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-3 rounded-xl bg-slate-50 p-3">
+                        <p className="text-sm text-slate-600">
+                          Дата:
+                        </p>
+
+                        <p className="mt-1 font-bold text-slate-900">
+                          {formatBookingDate(booking.bookingDate)}
+                        </p>
+
+                        <p className="mt-3 text-sm text-slate-600">
+                          Время:
+                        </p>
+
+                        <p className="mt-1 font-bold text-slate-900">
+                          {formatBookingTime(booking.startTime)}
+                          {" — "}
+                          {formatBookingTime(booking.endTime)}
+                        </p>
+
+                        {booking.status === "cancelled" && (
+                          <>
+                            <p className="mt-3 text-sm text-slate-600">
+                              Кто отменил:
+                            </p>
+
+                            <p className="mt-1 font-bold text-slate-900">
+                              {booking.cancelledByName || "Не указано"}
+                            </p>
+
+                            <p className="mt-1 text-xs font-medium text-slate-600">
+                              {booking.cancelledByRole || "Роль не указана"}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (platform) {
+                      loadHistory(initData, platform);
+                    }
+                  }}
+                  disabled={historyLoading}
+                  className="mt-4 w-full rounded-xl bg-slate-800 py-3 font-bold text-white disabled:opacity-50"
+                >
+                  {historyLoading ? "Обновляем..." : "Обновить историю"}
+                </button>
+              </section>
+            )}
 
           {message && (
             <div className="mt-5 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm font-medium text-blue-900">
