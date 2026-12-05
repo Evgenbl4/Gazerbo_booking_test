@@ -51,6 +51,12 @@ type LogEntry = {
   unit_number: number | null;
 };
 
+type AccessSettings = {
+  access_code: string | null;
+  instruction: string;
+  updated_at: string;
+};
+
 declare global {
   interface Window {
     Telegram?: {
@@ -74,9 +80,9 @@ export default function AdminPage() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [initData, setInitData] = useState("");
 
-  const [activeTab, setActiveTab] = useState<"management" | "logs">(
-    "management"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "management" | "logs" | "access"
+  >("management");
 
   const [logSearch, setLogSearch] = useState("");
   const [logActionFilter, setLogActionFilter] = useState("all");
@@ -92,6 +98,14 @@ export default function AdminPage() {
   const [startTime, setStartTime] = useState("10:00");
   const [endTime, setEndTime] = useState("11:00");
   const [reason, setReason] = useState("");
+
+  // Настройки общего кода доступа
+  const [accessCode, setAccessCode] = useState("");
+  const [accessInstruction, setAccessInstruction] = useState("");
+  const [accessSettingsLoading, setAccessSettingsLoading] = useState(false);
+  const [accessSettingsSaving, setAccessSettingsSaving] = useState(false);
+  const [accessSettingsLoaded, setAccessSettingsLoaded] = useState(false);
+  const [accessUpdatedAt, setAccessUpdatedAt] = useState("");
 
   const loadBlocks = async (telegramInitData: string) => {
     const response = await fetch("/api/admin/blocks", {
@@ -155,6 +169,110 @@ export default function AdminPage() {
     }
   };
 
+  // Загрузка настроек доступа из Supabase
+  const loadAccessSettings = async (telegramInitData: string) => {
+    setAccessSettingsLoading(true);
+
+    try {
+      const response = await fetch("/api/admin/access-settings", {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+          "x-telegram-init-data": telegramInitData,
+        },
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось загрузить настройки доступа."
+        );
+      }
+
+      const settings = result.settings as AccessSettings;
+
+      setAccessCode(settings.access_code ?? "");
+      setAccessInstruction(settings.instruction ?? "");
+      setAccessUpdatedAt(settings.updated_at ?? "");
+      setAccessSettingsLoaded(true);
+    } catch (err) {
+      console.error("Ошибка загрузки настроек доступа:", err);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Не удалось загрузить настройки доступа."
+      );
+    } finally {
+      setAccessSettingsLoading(false);
+    }
+  };
+
+  // Сохранение общего кода и инструкции
+  const saveAccessSettings = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+
+    setError("");
+    setSuccess("");
+
+    if (!/^\d{4}$/.test(accessCode)) {
+      setError("Код доступа должен состоять ровно из четырёх цифр.");
+      return;
+    }
+
+    if (accessInstruction.length > 5000) {
+      setError("Инструкция не должна превышать 5000 символов.");
+      return;
+    }
+
+    try {
+      setAccessSettingsSaving(true);
+
+      const response = await fetch("/api/admin/access-settings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          accessCode,
+          instruction: accessInstruction,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось сохранить настройки доступа."
+        );
+      }
+
+      const settings = result.settings as AccessSettings;
+
+      setAccessCode(settings.access_code ?? "");
+      setAccessInstruction(settings.instruction ?? "");
+      setAccessUpdatedAt(settings.updated_at ?? "");
+
+      setSuccess(
+        "Код доступа и инструкция успешно сохранены."
+      );
+    } catch (err) {
+      console.error("Ошибка сохранения настроек доступа:", err);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ошибка при сохранении настроек доступа."
+      );
+    } finally {
+      setAccessSettingsSaving(false);
+    }
+  };
+
   const refreshLogs = async () => {
     try {
       setError("");
@@ -207,6 +325,7 @@ export default function AdminPage() {
 
         await loadBlocks(telegramInitData);
         await loadLogs(telegramInitData);
+        await loadAccessSettings(telegramInitData);
       } catch (err) {
         console.error(err);
         setError(
@@ -594,11 +713,11 @@ export default function AdminPage() {
           </div>
         )}
 
-        <div className="mb-6 grid grid-cols-2 gap-2">
+        <div className="mb-6 grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => setActiveTab("management")}
-            className={`rounded-xl px-3 py-3 text-sm font-bold ${
+            className={`rounded-xl px-2 py-3 text-sm font-bold ${
               activeTab === "management"
                 ? "bg-blue-800 text-white"
                 : "bg-white text-slate-800 shadow"
@@ -610,13 +729,25 @@ export default function AdminPage() {
           <button
             type="button"
             onClick={() => setActiveTab("logs")}
-            className={`rounded-xl px-3 py-3 text-sm font-bold ${
+            className={`rounded-xl px-2 py-3 text-sm font-bold ${
               activeTab === "logs"
                 ? "bg-blue-800 text-white"
                 : "bg-white text-slate-800 shadow"
             }`}
           >
-            Журнал действий ({logs.length})
+            Журнал ({logs.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("access")}
+            className={`rounded-xl px-2 py-3 text-sm font-bold ${
+              activeTab === "access"
+                ? "bg-blue-800 text-white"
+                : "bg-white text-slate-800 shadow"
+            }`}
+          >
+            Доступ
           </button>
         </div>
 
@@ -846,6 +977,117 @@ export default function AdminPage() {
               </div>
             )}
           </>
+        )}
+
+        {activeTab === "access" && (
+          <section className="rounded-2xl bg-white p-5 shadow-sm">
+            <h2 className="mb-2 text-xl font-bold text-slate-900">
+              Настройки доступа
+            </h2>
+
+            <p className="mb-5 text-sm leading-relaxed text-slate-600">
+              Здесь можно изменить общий код доступа и инструкцию для обеих
+              беседок. После сохранения новые бронирования будут использовать
+              обновлённые настройки.
+            </p>
+
+            {accessSettingsLoading ? (
+              <div className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-600">
+                Загружаем настройки доступа...
+              </div>
+            ) : !accessSettingsLoaded ? (
+              <div className="rounded-xl bg-amber-50 p-4 text-sm text-amber-800">
+                Не удалось загрузить настройки. Попробуйте обновить страницу.
+              </div>
+            ) : (
+              <form onSubmit={saveAccessSettings} className="space-y-5">
+                <div>
+                  <label
+                    htmlFor="access-code"
+                    className="mb-2 block text-sm font-semibold text-slate-800"
+                  >
+                    Общий код доступа
+                  </label>
+
+                  <input
+                    id="access-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    pattern="[0-9]{4}"
+                    maxLength={4}
+                    minLength={4}
+                    required
+                    value={accessCode}
+                    onChange={(e) =>
+                      setAccessCode(
+                        e.target.value.replace(/\D/g, "").slice(0, 4)
+                      )
+                    }
+                    placeholder="Например: 0123"
+                    className="w-full rounded-xl border border-slate-300 p-3 text-lg font-bold tracking-[0.3em] text-slate-900 placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400"
+                  />
+
+                  <p className="mt-2 text-xs text-slate-500">
+                    Введите ровно четыре цифры. Код может начинаться с нуля.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="access-instruction"
+                    className="mb-2 block text-sm font-semibold text-slate-800"
+                  >
+                    Инструкция для жильцов
+                  </label>
+
+                  <textarea
+                    id="access-instruction"
+                    value={accessInstruction}
+                    onChange={(e) =>
+                      setAccessInstruction(e.target.value.slice(0, 5000))
+                    }
+                    rows={8}
+                    maxLength={5000}
+                    placeholder="Напишите здесь инструкцию по получению доступа к беседке..."
+                    className="w-full resize-y rounded-xl border border-slate-300 p-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400"
+                  />
+
+                  <p className="mt-1 text-right text-xs text-slate-500">
+                    {accessInstruction.length} / 5000 символов
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-blue-50 p-4 text-sm leading-relaxed text-blue-900">
+                  <strong>Важно:</strong> новый код и инструкция будут
+                  использоваться для новых уведомлений о бронировании.
+                  Сообщения, которые уже были отправлены жильцам, автоматически
+                  не изменятся.
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={
+                    accessSettingsSaving ||
+                    accessSettingsLoading ||
+                    !/^\d{4}$/.test(accessCode)
+                  }
+                  className="w-full rounded-xl bg-blue-800 py-3 font-bold text-white active:bg-blue-900 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {accessSettingsSaving
+                    ? "Сохраняем настройки..."
+                    : "Сохранить настройки"}
+                </button>
+
+                {accessUpdatedAt && (
+                  <p className="text-center text-xs text-slate-500">
+                    Последнее сохранение:{" "}
+                    {formatLogDateTime(accessUpdatedAt)}
+                  </p>
+                )}
+              </form>
+            )}
+          </section>
         )}
 
         {activeTab === "logs" && (
