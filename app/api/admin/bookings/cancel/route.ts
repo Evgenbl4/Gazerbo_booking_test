@@ -46,7 +46,7 @@ export async function POST(request: NextRequest) {
 
     const { data: admin, error: adminError } = await supabaseAdmin
       .from("admins")
-      .select("id")
+      .select("id, telegram_user_id")
       .eq("telegram_user_id", telegramUser.id)
       .maybeSingle();
 
@@ -77,17 +77,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { error: updateError } = await supabaseAdmin
+    const { data: updatedBooking, error: updateError } = await supabaseAdmin
       .from("bookings")
       .update({
         status: "cancelled",
         cancelled_at: new Date().toISOString(),
+        cancelled_by_actor_type: "admin",
+        cancelled_by_telegram_user_id: admin.telegram_user_id,
+        cancelled_by_max_user_id: null,
       })
       .eq("id", bookingId)
-      .eq("status", "active");
+      .eq("status", "active")
+      .select("id")
+      .maybeSingle();
 
     if (updateError) {
       throw updateError;
+    }
+
+    if (!updatedBooking) {
+      return NextResponse.json(
+        { success: false, error: "Бронирование уже отменено" },
+        { status: 409 }
+      );
     }
 
     return NextResponse.json({ success: true });

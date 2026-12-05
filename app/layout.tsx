@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import Script from "next/script";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -28,12 +29,18 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <head>
-        <script src="https://telegram.org/js/telegram-web-app.js"></script>
-        <script src="https://st.max.ru/js/max-web-app.js"></script>
-      </head>
       <body className="min-h-full flex flex-col">
         {children}
+
+        <Script
+          src="https://telegram.org/js/telegram-web-app.js"
+          strategy="afterInteractive"
+        />
+
+        <Script
+          src="https://st.max.ru/js/max-web-app.js"
+          strategy="afterInteractive"
+        />
       </body>
     </html>
   );

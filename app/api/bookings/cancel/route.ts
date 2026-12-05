@@ -42,7 +42,6 @@ async function sendAdminNotification(message: string) {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-
     const { initData, bookingId } = body;
 
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -140,7 +139,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Отменяем бронирование через защищённую функцию Supabase
+    // Отменяем бронирование через защищённую функцию Supabase.
+    // Запись в журнал выполняется автоматически триггером базы данных.
     const { data, error: cancelError } =
       await supabaseAdmin.rpc("cancel_gazebo_booking", {
         p_telegram_user_id: telegramId,
@@ -171,31 +171,6 @@ export async function POST(request: NextRequest) {
 
     if (unitError || !unit) {
       console.error("Не удалось получить помещение:", unitError);
-    }
-
-    // Записываем отмену жильца в журнал
-    const { error: logError } = await supabaseAdmin
-      .from("logs")
-      .insert({
-        actor_type: "resident",
-        telegram_user_id: telegramUser.id,
-        unit_id: booking.unit_id,
-        action: "booking_cancelled",
-        booking_id: booking.id,
-        gazebo_number: booking.gazebo_number,
-        booking_date: booking.booking_date,
-        start_time: booking.start_time,
-        end_time: booking.end_time,
-        details: {
-          source: "resident",
-        },
-      });
-
-    if (logError) {
-      console.error(
-        "Ошибка записи отмены бронирования в журнал:",
-        logError
-      );
     }
 
     // Формируем уведомление
