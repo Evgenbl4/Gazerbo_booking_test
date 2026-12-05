@@ -32,11 +32,13 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col">
         {children}
 
+        {/* SDK Telegram загружается после запуска страницы и не блокирует MAX */}
         <Script
           src="https://telegram.org/js/telegram-web-app.js"
-          strategy="beforeInteractive"
+          strategy="afterInteractive"
         />
 
+        {/* SDK MAX */}
         <Script
           src="https://st.max.ru/js/max-web-app.js"
           strategy="afterInteractive"

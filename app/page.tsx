@@ -37,6 +37,22 @@ type Booking = {
   status?: string;
 };
 
+type AccessBooking = {
+  id: number;
+  booking_date: string;
+  start_time: string;
+  end_time: string;
+  gazebo_number: number;
+};
+
+type AccessInfo = {
+  success: boolean;
+  available: boolean;
+  accessCode: string | null;
+  instruction: string;
+  bookings: AccessBooking[];
+};
+
 type GazeboBlock = {
   id: number;
   gazebo_number: number;
@@ -195,6 +211,11 @@ export default function Home() {
   const [unitType, setUnitType] = useState<"flat" | "apartment">("flat");
   const [unitNumber, setUnitNumber] = useState("");
 
+  // Данные общего кода доступа и инструкции.
+  const [accessInfo, setAccessInfo] = useState<AccessInfo | null>(null);
+  const [accessInfoLoading, setAccessInfoLoading] = useState(false);
+  const [accessInfoError, setAccessInfoError] = useState(false);
+
   const isTelegram = platform === "telegram";
   const isMax = platform === "max";
 
@@ -213,6 +234,47 @@ export default function Home() {
 
     setBookings(result.bookings ?? []);
     setBlocks(result.blocks ?? []);
+  }
+
+  // Получение кода доступа и инструкции для подтверждённого жильца.
+  async function refreshAccessInfo(data = initData, currentPlatform = platform) {
+    if (!data || !currentPlatform) {
+      setAccessInfo(null);
+      return;
+    }
+
+    const url =
+      currentPlatform === "max"
+        ? "/api/max/access-info"
+        : "/api/access-info";
+
+    try {
+      setAccessInfoLoading(true);
+      setAccessInfoError(false);
+
+      const response = await fetch(
+        `${url}?initData=${encodeURIComponent(data)}`,
+        {
+          cache: "no-store",
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось загрузить информацию о доступе"
+        );
+      }
+
+      setAccessInfo(result);
+    } catch (error) {
+      console.error("Ошибка загрузки информации о доступе:", error);
+      setAccessInfo(null);
+      setAccessInfoError(true);
+    } finally {
+      setAccessInfoLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -263,7 +325,7 @@ export default function Home() {
     };
   }, [todayKey, lastDate]);
 
-  // Определение платформы и авторизация
+  // Определение платформы и авторизация.
   useEffect(() => {
     let cancelled = false;
     let attempts = 0;
@@ -356,7 +418,7 @@ export default function Home() {
     };
   }, []);
 
-  // Проверка прав администратора Telegram
+  // Проверка прав администратора Telegram.
   useEffect(() => {
     if (!isTelegram || !platformReady || !initData) return;
 
@@ -405,7 +467,7 @@ export default function Home() {
     };
   }, [isTelegram, platformReady, initData]);
 
-  // Проверка привязки помещения
+  // Проверка привязки помещения.
   async function loadMembership(data = initData) {
     if (!data || !platform) return;
 
@@ -427,6 +489,7 @@ export default function Home() {
       ) {
         setGroupAccessDenied(true);
         setMembership(null);
+        setAccessInfo(null);
         return;
       }
 
@@ -436,7 +499,13 @@ export default function Home() {
         );
       }
 
-      setMembership(result.membership ?? null);
+      const nextMembership = result.membership ?? null;
+
+      setMembership(nextMembership);
+
+      if (nextMembership?.status !== "active") {
+        setAccessInfo(null);
+      }
     } catch (error) {
       console.error("Ошибка проверки привязки:", error);
       setMembershipError(true);
@@ -452,7 +521,55 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [platformReady, initData, platform]);
 
-  // Привязка помещения
+  // Загружаем код доступа после подтверждения привязки.
+  // Обновляем его раз в минуту, чтобы изменения администратора
+  // появлялись без перезапуска приложения.
+  useEffect(() => {
+    if (
+      !platformReady ||
+      !initData ||
+      !platform ||
+      membership?.status !== "active" ||
+      groupAccessDenied
+    ) {
+      setAccessInfo(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    const load = async () => {
+      if (cancelled) return;
+      await refreshAccessInfo(initData, platform);
+    };
+
+    load();
+
+    const interval = setInterval(load, 60_000);
+
+    const handleFocus = () => {
+      load();
+    };
+
+    window.addEventListener("focus", handleFocus);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      window.removeEventListener("focus", handleFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    platformReady,
+    initData,
+    platform,
+    membership?.status,
+    membership?.unitNumber,
+    membership?.unitType,
+    groupAccessDenied,
+  ]);
+
+  // Привязка помещения.
   async function connectUnit() {
     if (!initData || !platformReady || !platform) {
       return;
@@ -523,7 +640,7 @@ export default function Home() {
     }
   }
 
-  // Проверка принадлежности брони помещению пользователя
+  // Проверка принадлежности брони помещению пользователя.
   function isMyBooking(booking: Booking) {
     if (!membership || membership.status !== "active") {
       return false;
@@ -535,7 +652,7 @@ export default function Home() {
     );
   }
 
-  // Мои активные бронирования
+  // Мои активные бронирования.
   const myActiveBookings = bookings
     .filter((booking) => {
       const isActive = !booking.status || booking.status === "active";
@@ -550,7 +667,14 @@ export default function Home() {
       return a.start_time.localeCompare(b.start_time);
     });
 
-  // Открыть подтверждение отмены
+  // Получаем информацию о доступе именно для конкретной брони.
+  function getAccessBooking(bookingId: number) {
+    return accessInfo?.bookings?.find(
+      (accessBooking) => accessBooking.id === bookingId
+    );
+  }
+
+  // Открыть подтверждение отмены.
   function openCancelConfirmation(
     booking: Booking,
     source: CancelSource
@@ -562,7 +686,7 @@ export default function Home() {
     setMessage("");
   }
 
-  // Выполнение отмены после подтверждения пользователем
+  // Выполнение отмены после подтверждения пользователем.
   async function cancelBooking(booking: Booking) {
     if (!initData || !isMyBooking(booking)) {
       setMessage("Вы можете отменить только бронирование своего помещения.");
@@ -608,6 +732,7 @@ export default function Home() {
       setMessage("Бронирование успешно отменено.");
 
       await refreshBookings();
+      await refreshAccessInfo();
     } catch (error) {
       console.error("Ошибка отмены бронирования:", error);
 
@@ -619,15 +744,16 @@ export default function Home() {
 
       try {
         await refreshBookings();
+        await refreshAccessInfo();
       } catch (refreshError) {
-        console.error("Ошибка обновления календаря:", refreshError);
+        console.error("Ошибка обновления данных:", refreshError);
       }
     } finally {
       setCancellingBookingId(null);
     }
   }
 
-  // Блок подтверждения отмены
+  // Блок подтверждения отмены.
   function renderCancelConfirmation(booking: Booking) {
     const isCancelling = cancellingBookingId === booking.id;
 
@@ -675,7 +801,7 @@ export default function Home() {
     );
   }
 
-  // Проверка свободного времени выбранной беседки
+  // Проверка свободного времени выбранной беседки.
   function isSelectedGazeboAvailable(hours: number) {
     if (selectedStart === null || selectedGazebo === null) {
       return false;
@@ -691,7 +817,7 @@ export default function Home() {
     );
   }
 
-  // Получение бронирования конкретной беседки на конкретный час
+  // Получение бронирования конкретной беседки на конкретный час.
   function getGazeboHourBooking(gazeboNumber: number, hour: number) {
     return bookings.find((booking) => {
       if (
@@ -708,7 +834,7 @@ export default function Home() {
     });
   }
 
-  // Получение закрытия конкретной беседки на конкретный час
+  // Получение закрытия конкретной беседки на конкретный час.
   function getGazeboHourBlock(gazeboNumber: number, hour: number) {
     return blocks.find((block) => {
       if (
@@ -725,7 +851,7 @@ export default function Home() {
     });
   }
 
-  // Создание бронирования
+  // Создание бронирования.
   async function confirmBooking() {
     if (
       selectedStart === null ||
@@ -803,6 +929,7 @@ export default function Home() {
       setDuration(1);
 
       await refreshBookings();
+      await refreshAccessInfo();
     } catch (error) {
       console.error("Ошибка создания бронирования:", error);
 
@@ -814,8 +941,9 @@ export default function Home() {
 
       try {
         await refreshBookings();
+        await refreshAccessInfo();
       } catch (refreshError) {
-        console.error("Ошибка обновления календаря:", refreshError);
+        console.error("Ошибка обновления данных:", refreshError);
       }
     } finally {
       setBookingSubmitting(false);
@@ -1101,6 +1229,9 @@ export default function Home() {
                             const isCancelling =
                               cancellingBookingId === booking.id;
 
+                            const bookingAccess =
+                              getAccessBooking(booking.id);
+
                             return (
                               <div
                                 key={booking.id}
@@ -1145,6 +1276,39 @@ export default function Home() {
                                   </button>
                                 </div>
 
+                                {/* Код доступа и инструкция для этой брони */}
+                                {bookingAccess &&
+                                  accessInfo?.available &&
+                                  accessInfo.accessCode && (
+                                    <div className="mt-3 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-3">
+                                      <p className="text-sm font-bold text-emerald-950">
+                                        🔐 Информация для доступа
+                                      </p>
+
+                                      <p className="mt-2 text-sm font-medium text-emerald-900">
+                                        Код доступа:
+                                      </p>
+
+                                      <div className="mt-1 rounded-lg bg-white px-3 py-3 text-center">
+                                        <span className="text-3xl font-extrabold tracking-[0.3em] text-emerald-900">
+                                          {accessInfo.accessCode}
+                                        </span>
+                                      </div>
+
+                                      {accessInfo.instruction && (
+                                        <div className="mt-3">
+                                          <p className="text-sm font-bold text-emerald-950">
+                                            📌 Инструкция
+                                          </p>
+
+                                          <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-emerald-950">
+                                            {accessInfo.instruction}
+                                          </p>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
                                 {isAwaitingCancel &&
                                   renderCancelConfirmation(booking)}
                               </div>
@@ -1152,6 +1316,21 @@ export default function Home() {
                           })}
                         </div>
                       )}
+
+                      {accessInfoLoading &&
+                        myActiveBookings.length > 0 && (
+                          <p className="mt-3 text-center text-xs text-green-800">
+                            Загружаем информацию для доступа...
+                          </p>
+                        )}
+
+                      {accessInfoError &&
+                        myActiveBookings.length > 0 && (
+                          <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+                            Не удалось загрузить код доступа. Попробуйте
+                            обновить приложение немного позже.
+                          </p>
+                        )}
                     </section>
 
                     <h2 className="mb-3 text-lg font-bold text-slate-900">

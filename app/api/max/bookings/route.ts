@@ -4,15 +4,24 @@ import { validateMaxInitData } from "@/app/lib/max-auth";
 
 export const runtime = "nodejs";
 
-const NOTIFICATION_ADMIN_ID = "104613886";
+// Безопасное экранирование HTML для Telegram
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
-// Отправка уведомления создателю в Telegram
-async function sendAdminNotification(message: string) {
+// Отправка сообщения через Telegram
+async function sendTelegramMessage(
+  chatId: string | number,
+  message: string
+): Promise<boolean> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
 
   if (!botToken) {
     console.error("Не настроен TELEGRAM_BOT_TOKEN");
-    return;
+    return false;
   }
 
   try {
@@ -24,7 +33,7 @@ async function sendAdminNotification(message: string) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          chat_id: NOTIFICATION_ADMIN_ID,
+          chat_id: chatId,
           text: message,
           parse_mode: "HTML",
         }),
@@ -34,10 +43,204 @@ async function sendAdminNotification(message: string) {
     const result = await response.json();
 
     if (!response.ok || !result.ok) {
-      console.error("Не удалось отправить уведомление:", result);
+      console.error("Не удалось отправить сообщение Telegram:", result);
+      return false;
     }
+
+    return true;
   } catch (error) {
-    console.error("Ошибка отправки уведомления:", error);
+    console.error("Ошибка отправки сообщения Telegram:", error);
+    return false;
+  }
+}
+
+// Получение Telegram ID всех администраторов
+async function getAllAdminTelegramIds(): Promise<string[]> {
+  try {
+    const { data: admins, error: adminsError } = await supabaseAdmin
+      .from("admins")
+      .select("telegram_user_id");
+
+    if (adminsError) {
+      console.error(
+        "Ошибка загрузки списка администраторов:",
+        adminsError
+      );
+      return [];
+    }
+
+    const telegramUserIds = [
+      ...new Set(
+        (admins ?? [])
+          .map((admin) => admin.telegram_user_id)
+          .filter((id): id is number => typeof id === "number")
+      ),
+    ];
+
+    if (telegramUserIds.length === 0) {
+      return [];
+    }
+
+    const { data: telegramUsers, error: usersError } =
+      await supabaseAdmin
+        .from("telegram_users")
+        .select("id, telegram_id")
+        .in("id", telegramUserIds);
+
+    if (usersError) {
+      console.error(
+        "Ошибка загрузки Telegram ID администраторов:",
+        usersError
+      );
+      return [];
+    }
+
+    return [
+      ...new Set(
+        (telegramUsers ?? [])
+          .map((user) => String(user.telegram_id))
+          .filter((id) => id.length > 0)
+      ),
+    ];
+  } catch (error) {
+    console.error("Ошибка получения администраторов:", error);
+    return [];
+  }
+}
+
+// Отправка уведомлений всем администраторам Telegram
+async function sendAdminNotifications(message: string) {
+  const adminTelegramIds = await getAllAdminTelegramIds();
+
+  if (adminTelegramIds.length === 0) {
+    console.error("Не найдены Telegram ID администраторов");
+    return;
+  }
+
+  const results = await Promise.allSettled(
+    adminTelegramIds.map((telegramId) =>
+      sendTelegramMessage(telegramId, message)
+    )
+  );
+
+  results.forEach((result, index) => {
+    if (
+      result.status === "rejected" ||
+      (result.status === "fulfilled" && !result.value)
+    ) {
+      console.error(
+        `Не удалось уведомить администратора ${adminTelegramIds[index]}`
+      );
+    }
+  });
+}
+
+// Отправка личного сообщения пользователю MAX
+async function sendMaxMessage(
+  maxUserId: string,
+  message: string
+): Promise<boolean> {
+  const botToken = process.env.MAX_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error("Не настроен MAX_BOT_TOKEN");
+    return false;
+  }
+
+  try {
+    const response = await fetch(
+      `https://platform-api2.max.ru/messages?user_id=${encodeURIComponent(maxUserId)}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: botToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          text: message,
+        }),
+      }
+    );
+
+    const result = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      console.error("Не удалось отправить сообщение MAX:", {
+        status: response.status,
+        result,
+      });
+      return false;
+    }
+
+    return true;
+  } catch (error) {
+    console.error("Ошибка отправки сообщения MAX:", error);
+    return false;
+  }
+}
+
+// Отправка кода доступа и инструкции жильцу MAX
+async function sendAccessInformation(
+  maxUserId: string,
+  bookingDate: string,
+  startTime: string,
+  endTime: string,
+  gazeboNumber: number
+) {
+  try {
+    const { data: settings, error } = await supabaseAdmin
+      .from("gazebo_access_settings")
+      .select("access_code, instruction")
+      .eq("id", 1)
+      .single();
+
+    if (error || !settings) {
+      console.error("Не удалось загрузить настройки доступа:", error);
+      return;
+    }
+
+    if (!settings.access_code) {
+      console.error(
+        "Код доступа не настроен. Сообщение жильцу MAX не отправлено."
+      );
+      return;
+    }
+
+    // YYYY-MM-DD -> DD.MM.YY
+    const [year, month, day] = bookingDate.split("-");
+    const formattedDate = `${day}.${month}.${year.slice(-2)}`;
+
+    // 15:00 -> 15.00
+    const formattedStartTime = startTime.replace(":", ".");
+    const formattedEndTime = endTime.replace(":", ".");
+
+    const instruction = settings.instruction?.trim();
+
+    const message = [
+      "✅ ВАШЕ БРОНИРОВАНИЕ ПОДТВЕРЖДЕНО!",
+      "",
+      `🌿 Беседка №${gazeboNumber}`,
+      `📅 Дата: ${formattedDate}`,
+      `🕒 Время: ${formattedStartTime}–${formattedEndTime}`,
+      "",
+      "🔐 КОД ДОСТУПА:",
+      settings.access_code,
+      "",
+      instruction
+        ? `ИНСТРУКЦИЯ ДЛЯ ЖИЛЬЦОВ:\n${instruction}`
+        : "",
+      "",
+      "Желаем приятного отдыха! 🌿",
+    ]
+      .filter((line) => line !== "")
+      .join("\n");
+
+    await sendMaxMessage(maxUserId, message);
+  } catch (error) {
+    console.error(
+      "Ошибка отправки информации о доступе жильцу MAX:",
+      error
+    );
   }
 }
 
@@ -115,7 +318,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: "Пользователь MAX не найден. Откройте профиль и повторите авторизацию.",
+          error:
+            "Пользователь MAX не найден. Откройте профиль и повторите авторизацию.",
         },
         { status: 404 }
       );
@@ -147,7 +351,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: "Вы не привязаны к этому помещению или ваша заявка ещё не подтверждена.",
+          error:
+            "Вы не привязаны к этому помещению или ваша заявка ещё не подтверждена.",
         },
         { status: 403 }
       );
@@ -203,6 +408,16 @@ export async function POST(request: NextRequest) {
     const bookingResult =
       typeof data === "string" ? JSON.parse(data) : data;
 
+    // Рассчитываем время окончания
+    const [hours, minutes] = time.split(":").map(Number);
+    const endMinutes = hours * 60 + minutes + parsedDuration * 60;
+
+    const calculatedEndTime = `${String(
+      Math.floor(endMinutes / 60)
+    ).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
+
+    const endTime = bookingResult?.end_time ?? calculatedEndTime;
+
     // Записываем создание бронирования в общий журнал
     const { error: logError } = await supabaseAdmin
       .from("logs")
@@ -215,7 +430,7 @@ export async function POST(request: NextRequest) {
         gazebo_number: parsedGazeboNumber,
         booking_date: date,
         start_time: time,
-        end_time: bookingResult?.end_time ?? null,
+        end_time: endTime,
         details: {
           source: "max",
           platform: "max",
@@ -230,7 +445,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Формируем уведомление
+    // Формируем данные помещения и пользователя
     const unitName =
       unit.unit_type === "flat" ? "Квартира" : "Апартаменты";
 
@@ -240,26 +455,32 @@ export async function POST(request: NextRequest) {
       ? `@${user.username}`
       : "не указан";
 
-    const [hours, minutes] = time.split(":").map(Number);
-    const endMinutes = hours * 60 + minutes + parsedDuration * 60;
-
-    const endTime = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(
-      endMinutes % 60
-    ).padStart(2, "0")}`;
-
-    const message = [
+    // Подготавливаем уведомление администраторам
+    const adminMessage = [
       "📅 <b>НОВОЕ БРОНИРОВАНИЕ ЧЕРЕЗ MAX!</b>",
       "",
-      `👤 Пользователь: ${firstName} ${lastName}`.trim(),
-      `🔹 MAX: ${username}`,
+      `👤 Пользователь: ${escapeHtml(
+        `${firstName} ${lastName}`.trim()
+      )}`,
+      `🔹 MAX: ${escapeHtml(username)}`,
       `🏠 Помещение: ${unitName} №${unit.unit_number}`,
       `🌿 Беседка №${parsedGazeboNumber}`,
       `📆 Дата: ${date}`,
       `🕒 Время: ${time}–${endTime}`,
+      `⏱ Продолжительность: ${parsedDuration} ч.`,
     ].join("\n");
 
-    // Ошибка уведомления не отменяет созданную бронь
-    await sendAdminNotification(message);
+    // Уведомления отправляются независимо от создания брони
+    await Promise.allSettled([
+      sendAccessInformation(
+        String(user.max_id),
+        date,
+        time,
+        endTime,
+        parsedGazeboNumber
+      ),
+      sendAdminNotifications(adminMessage),
+    ]);
 
     return NextResponse.json({
       success: true,
