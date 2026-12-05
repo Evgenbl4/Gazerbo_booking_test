@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 declare global {
   interface Window {
@@ -211,19 +211,31 @@ export default function Home() {
   const [unitType, setUnitType] = useState<"flat" | "apartment">("flat");
   const [unitNumber, setUnitNumber] = useState("");
 
-  // Данные общего кода доступа и инструкции.
   const [accessInfo, setAccessInfo] = useState<AccessInfo | null>(null);
   const [accessInfoLoading, setAccessInfoLoading] = useState(false);
   const [accessInfoError, setAccessInfoError] = useState(false);
+
+  const bookingsRequestId = useRef(0);
+  const accessRequestId = useRef(0);
 
   const isTelegram = platform === "telegram";
   const isMax = platform === "max";
 
   const apiPrefix = isMax ? "/api/max" : "/api";
 
-  async function refreshBookings() {
+  // Обновление календаря без использования кэша.
+  const refreshBookings = useCallback(async () => {
+    const requestId = ++bookingsRequestId.current;
+
     const response = await fetch(
-      `/api/bookings?from=${todayKey}&to=${lastDate}`
+      `/api/bookings?from=${todayKey}&to=${lastDate}&_=${Date.now()}`,
+      {
+        cache: "no-store",
+        headers: {
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
+      }
     );
 
     const result = await response.json();
@@ -232,51 +244,76 @@ export default function Home() {
       throw new Error(result.error || "Не удалось загрузить бронирования");
     }
 
-    setBookings(result.bookings ?? []);
-    setBlocks(result.blocks ?? []);
-  }
-
-  // Получение кода доступа и инструкции для подтверждённого жильца.
-  async function refreshAccessInfo(data = initData, currentPlatform = platform) {
-    if (!data || !currentPlatform) {
-      setAccessInfo(null);
+    // Не позволяем более старому запросу перезаписать новые данные.
+    if (requestId !== bookingsRequestId.current) {
       return;
     }
 
-    const url =
-      currentPlatform === "max"
-        ? "/api/max/access-info"
-        : "/api/access-info";
+    setBookings(result.bookings ?? []);
+    setBlocks(result.blocks ?? []);
+    setError("");
+  }, [todayKey, lastDate]);
 
-    try {
-      setAccessInfoLoading(true);
-      setAccessInfoError(false);
-
-      const response = await fetch(
-        `${url}?initData=${encodeURIComponent(data)}`,
-        {
-          cache: "no-store",
-        }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error || "Не удалось загрузить информацию о доступе"
-        );
+  // Получение кода доступа и инструкции.
+  const refreshAccessInfo = useCallback(
+    async (data = initData, currentPlatform = platform) => {
+      if (!data || !currentPlatform) {
+        setAccessInfo(null);
+        return;
       }
 
-      setAccessInfo(result);
-    } catch (error) {
-      console.error("Ошибка загрузки информации о доступе:", error);
-      setAccessInfo(null);
-      setAccessInfoError(true);
-    } finally {
-      setAccessInfoLoading(false);
-    }
-  }
+      const requestId = ++accessRequestId.current;
 
+      const url =
+        currentPlatform === "max"
+          ? "/api/max/access-info"
+          : "/api/access-info";
+
+      try {
+        setAccessInfoLoading(true);
+        setAccessInfoError(false);
+
+        const response = await fetch(
+          `${url}?initData=${encodeURIComponent(data)}&_=${Date.now()}`,
+          {
+            cache: "no-store",
+            headers: {
+              "Cache-Control": "no-cache",
+              Pragma: "no-cache",
+            },
+          }
+        );
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+          throw new Error(
+            result.error || "Не удалось загрузить информацию о доступе"
+          );
+        }
+
+        if (requestId !== accessRequestId.current) {
+          return;
+        }
+
+        setAccessInfo(result);
+      } catch (error) {
+        console.error("Ошибка загрузки информации о доступе:", error);
+
+        if (requestId === accessRequestId.current) {
+          setAccessInfo(null);
+          setAccessInfoError(true);
+        }
+      } finally {
+        if (requestId === accessRequestId.current) {
+          setAccessInfoLoading(false);
+        }
+      }
+    },
+    [initData, platform]
+  );
+
+  // Первоначальная загрузка календаря.
   useEffect(() => {
     let cancelled = false;
 
@@ -286,7 +323,14 @@ export default function Home() {
 
       try {
         const response = await fetch(
-          `/api/bookings?from=${todayKey}&to=${lastDate}`
+          `/api/bookings?from=${todayKey}&to=${lastDate}&_=${Date.now()}`,
+          {
+            cache: "no-store",
+            headers: {
+              "Cache-Control": "no-cache",
+              Pragma: "no-cache",
+            },
+          }
         );
 
         const result = await response.json();
@@ -324,6 +368,42 @@ export default function Home() {
       cancelled = true;
     };
   }, [todayKey, lastDate]);
+
+  // Автоматическое обновление календаря каждые 10 секунд.
+  useEffect(() => {
+    const update = async () => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+
+      try {
+        await refreshBookings();
+      } catch (error) {
+        console.error("Ошибка автоматического обновления календаря:", error);
+      }
+    };
+
+    const interval = setInterval(update, 10_000);
+
+    const handleFocus = () => {
+      update();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        update();
+      }
+    };
+
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [refreshBookings]);
 
   // Определение платформы и авторизация.
   useEffect(() => {
@@ -477,7 +557,10 @@ export default function Home() {
 
     try {
       const response = await fetch(
-        `${apiPrefix}/unit?initData=${encodeURIComponent(data)}`
+        `${apiPrefix}/unit?initData=${encodeURIComponent(data)}`,
+        {
+          cache: "no-store",
+        }
       );
 
       const result = await response.json();
@@ -522,8 +605,7 @@ export default function Home() {
   }, [platformReady, initData, platform]);
 
   // Загружаем код доступа после подтверждения привязки.
-  // Обновляем его раз в минуту, чтобы изменения администратора
-  // появлялись без перезапуска приложения.
+  // Обновляем его раз в минуту.
   useEffect(() => {
     if (
       !platformReady ||
@@ -558,7 +640,6 @@ export default function Home() {
       clearInterval(interval);
       window.removeEventListener("focus", handleFocus);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     platformReady,
     initData,
@@ -567,6 +648,7 @@ export default function Home() {
     membership?.unitNumber,
     membership?.unitType,
     groupAccessDenied,
+    refreshAccessInfo,
   ]);
 
   // Привязка помещения.
@@ -686,6 +768,32 @@ export default function Home() {
     setMessage("");
   }
 
+  // Мгновенно удаляем отменённую бронь из интерфейса.
+  function removeBookingFromInterface(bookingId: number) {
+    setBookings((previous) =>
+      previous.filter((booking) => booking.id !== bookingId)
+    );
+
+    setAccessInfo((previous) => {
+      if (!previous) return previous;
+
+      const nextBookings = previous.bookings.filter(
+        (booking) => booking.id !== bookingId
+      );
+
+      return {
+        ...previous,
+        bookings: nextBookings,
+        available:
+          nextBookings.length > 0 && Boolean(previous.accessCode),
+      };
+    });
+
+    setBookingToCancel(null);
+    setSelectedStart(null);
+    setSelectedGazebo(null);
+  }
+
   // Выполнение отмены после подтверждения пользователем.
   async function cancelBooking(booking: Booking) {
     if (!initData || !isMyBooking(booking)) {
@@ -694,6 +802,16 @@ export default function Home() {
     }
 
     if (cancellingBookingId !== null) {
+      return;
+    }
+
+    // Дополнительная защита от повторной отмены.
+    const currentBooking = bookings.find(
+      (item) => item.id === booking.id
+    );
+
+    if (!currentBooking || currentBooking.status === "cancelled") {
+      setMessage("Эта бронь уже отменена.");
       return;
     }
 
@@ -724,15 +842,17 @@ export default function Home() {
         );
       }
 
-      setBookingToCancel(null);
-      setSelectedStart(null);
-      setSelectedGazebo(null);
-      setDuration(1);
+      // Сразу скрываем бронь и код доступа.
+      removeBookingFromInterface(booking.id);
 
+      setDuration(1);
       setMessage("Бронирование успешно отменено.");
 
-      await refreshBookings();
-      await refreshAccessInfo();
+      // Дополнительно сверяем данные с сервером.
+      await Promise.allSettled([
+        refreshBookings(),
+        refreshAccessInfo(),
+      ]);
     } catch (error) {
       console.error("Ошибка отмены бронирования:", error);
 
@@ -742,12 +862,11 @@ export default function Home() {
           : "Не удалось отменить бронирование."
       );
 
-      try {
-        await refreshBookings();
-        await refreshAccessInfo();
-      } catch (refreshError) {
-        console.error("Ошибка обновления данных:", refreshError);
-      }
+      // Если запрос завершился ошибкой, обновляем состояние с сервера.
+      await Promise.allSettled([
+        refreshBookings(),
+        refreshAccessInfo(),
+      ]);
     } finally {
       setCancellingBookingId(null);
     }
@@ -928,8 +1047,11 @@ export default function Home() {
       setSelectedGazebo(null);
       setDuration(1);
 
-      await refreshBookings();
-      await refreshAccessInfo();
+      // Сразу обновляем календарь и код доступа.
+      await Promise.allSettled([
+        refreshBookings(),
+        refreshAccessInfo(),
+      ]);
     } catch (error) {
       console.error("Ошибка создания бронирования:", error);
 
@@ -939,12 +1061,10 @@ export default function Home() {
           : "Не удалось создать бронирование."
       );
 
-      try {
-        await refreshBookings();
-        await refreshAccessInfo();
-      } catch (refreshError) {
-        console.error("Ошибка обновления данных:", refreshError);
-      }
+      await Promise.allSettled([
+        refreshBookings(),
+        refreshAccessInfo(),
+      ]);
     } finally {
       setBookingSubmitting(false);
     }
