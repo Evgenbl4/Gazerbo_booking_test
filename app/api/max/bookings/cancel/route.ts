@@ -141,6 +141,7 @@ export async function POST(request: NextRequest) {
     }
 
     // SQL-функция проверяет право MAX-пользователя на отмену
+    // и автоматически записывает отмену в logs через триггер
     const { data, error: cancelError } = await supabaseAdmin.rpc(
       "cancel_gazebo_booking_max",
       {
@@ -175,32 +176,6 @@ export async function POST(request: NextRequest) {
 
     if (unitError || !unit) {
       console.error("Ошибка получения помещения:", unitError);
-    }
-
-    // Записываем отмену в общий журнал
-    const { error: logError } = await supabaseAdmin
-      .from("logs")
-      .insert({
-        actor_type: "resident",
-        max_user_id: user.id,
-        unit_id: booking.unit_id,
-        action: "booking_cancelled",
-        booking_id: booking.id,
-        gazebo_number: booking.gazebo_number,
-        booking_date: booking.booking_date,
-        start_time: booking.start_time,
-        end_time: booking.end_time,
-        details: {
-          source: "resident",
-          platform: "max",
-        },
-      });
-
-    if (logError) {
-      console.error(
-        "Ошибка записи отмены MAX-бронирования в журнал:",
-        logError
-      );
     }
 
     // Формируем уведомление
