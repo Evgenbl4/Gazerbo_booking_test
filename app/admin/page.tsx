@@ -99,7 +99,6 @@ export default function AdminPage() {
   const [endTime, setEndTime] = useState("11:00");
   const [reason, setReason] = useState("");
 
-  // Настройки общего кода доступа
   const [accessCode, setAccessCode] = useState("");
   const [accessInstruction, setAccessInstruction] = useState("");
   const [accessSettingsLoading, setAccessSettingsLoading] = useState(false);
@@ -169,13 +168,13 @@ export default function AdminPage() {
     }
   };
 
-  // Загрузка настроек доступа из Supabase
   const loadAccessSettings = async (telegramInitData: string) => {
     setAccessSettingsLoading(true);
 
     try {
       const response = await fetch("/api/admin/access-settings", {
         method: "GET",
+        cache: "no-store",
         headers: {
           "Content-Type": "application/json",
           "x-telegram-init-data": telegramInitData,
@@ -209,7 +208,6 @@ export default function AdminPage() {
     }
   };
 
-  // Сохранение общего кода и инструкции
   const saveAccessSettings = async (
     event: React.FormEvent<HTMLFormElement>
   ) => {
@@ -257,9 +255,7 @@ export default function AdminPage() {
       setAccessInstruction(settings.instruction ?? "");
       setAccessUpdatedAt(settings.updated_at ?? "");
 
-      setSuccess(
-        "Код доступа и инструкция успешно сохранены."
-      );
+      setSuccess("Код доступа и инструкция успешно сохранены.");
     } catch (err) {
       console.error("Ошибка сохранения настроек доступа:", err);
 
@@ -288,19 +284,45 @@ export default function AdminPage() {
   };
 
   useEffect(() => {
+    let cancelled = false;
+
+    const waitForTelegramInitData = async (): Promise<string> => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (cancelled) {
+          return "";
+        }
+
+        const telegramInitData = window.Telegram?.WebApp?.initData;
+
+        if (telegramInitData) {
+          return telegramInitData;
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+
+      return "";
+    };
+
     const loadData = async () => {
       try {
-        const webApp = window.Telegram?.WebApp;
-        const telegramInitData = webApp?.initData;
+        const telegramInitData = await waitForTelegramInitData();
 
-        if (!telegramInitData) {
-          setError("Откройте панель администратора через Telegram.");
-          setLoading(false);
+        if (cancelled) {
           return;
         }
 
-        webApp.ready();
-        webApp.expand();
+        if (!telegramInitData) {
+          setError(
+            "Не удалось получить данные Telegram. Закройте панель и откройте её заново через бота."
+          );
+          return;
+        }
+
+        const webApp = window.Telegram?.WebApp;
+
+        webApp?.ready();
+        webApp?.expand();
 
         setInitData(telegramInitData);
 
@@ -314,9 +336,12 @@ export default function AdminPage() {
 
         const result = await response.json();
 
+        if (cancelled) {
+          return;
+        }
+
         if (!response.ok || !result.success) {
           setError(result.error || "Не удалось загрузить бронирования.");
-          setLoading(false);
           return;
         }
 
@@ -327,18 +352,27 @@ export default function AdminPage() {
         await loadLogs(telegramInitData);
         await loadAccessSettings(telegramInitData);
       } catch (err) {
-        console.error(err);
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Ошибка при загрузке панели администратора."
-        );
+        console.error("Ошибка загрузки панели администратора:", err);
+
+        if (!cancelled) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Ошибка при загрузке панели администратора."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     loadData();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const cancelBooking = async (bookingId: number) => {
@@ -1265,7 +1299,8 @@ export default function AdminPage() {
 
                       {log.booking_id !== null && (
                         <p>
-                          <strong>Номер бронирования:</strong> {log.booking_id}
+                          <strong>Номер бронирования:</strong>{" "}
+                          {log.booking_id}
                         </p>
                       )}
 
