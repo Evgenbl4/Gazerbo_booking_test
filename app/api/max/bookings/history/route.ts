@@ -42,7 +42,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Получаем только подтверждённую привязку помещения
+    // Получаем подтверждённую привязку помещения
     const { data: membership, error: membershipError } =
       await supabaseAdmin
         .from("max_unit_members")
@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
       await supabaseAdmin
         .from("bookings")
         .select(
-          "id, gazebo_number, booking_date, start_time, end_time, status, cancelled_at, cancelled_by_actor_type, cancelled_by_telegram_user_id, cancelled_by_max_user_id"
+          "id, gazebo_number, booking_date, start_time, end_time, status, created_at, cancelled_at, cancelled_by_actor_type, cancelled_by_telegram_user_id, cancelled_by_max_user_id"
         )
         .eq("unit_id", membership.unit_id)
         .in("status", ["completed", "cancelled"])
@@ -93,9 +93,7 @@ export async function GET(request: NextRequest) {
             (booking) =>
               booking.cancelled_by_telegram_user_id !== null
           )
-          .map(
-            (booking) => booking.cancelled_by_telegram_user_id!
-          )
+          .map((booking) => booking.cancelled_by_telegram_user_id!)
       )
     );
 
@@ -117,7 +115,7 @@ export async function GET(request: NextRequest) {
       const { data: telegramUsers, error: telegramError } =
         await supabaseAdmin
           .from("telegram_users")
-          .select("id, first_name, last_name")
+          .select("id, first_name, last_name, username")
           .in("id", telegramUserIds);
 
       if (telegramError) {
@@ -132,10 +130,13 @@ export async function GET(request: NextRequest) {
           .filter(Boolean)
           .join(" ");
 
-        telegramNames.set(
-          telegramUser.id,
-          name || "Имя не указано"
-        );
+        const displayName =
+          name ||
+          (telegramUser.username
+            ? `@${telegramUser.username}`
+            : "Данные не сохранены");
+
+        telegramNames.set(telegramUser.id, displayName);
       }
     }
 
@@ -146,7 +147,7 @@ export async function GET(request: NextRequest) {
       const { data: maxUsers, error: maxError } =
         await supabaseAdmin
           .from("max_users")
-          .select("id, first_name, last_name")
+          .select("id, first_name, last_name, username")
           .in("id", maxUserIds);
 
       if (maxError) {
@@ -161,69 +162,51 @@ export async function GET(request: NextRequest) {
           .filter(Boolean)
           .join(" ");
 
-        maxNames.set(
-          maxUser.id,
-          name || "Имя не указано"
-        );
+        const displayName =
+          name ||
+          (maxUser.username
+            ? `@${maxUser.username}`
+            : "Данные не сохранены");
+
+        maxNames.set(maxUser.id, displayName);
       }
     }
 
-    // Проверяем, какие Telegram-пользователи являются администраторами
-    const adminIds = new Set<number>();
-
-    if (telegramUserIds.length > 0) {
-      const { data: admins, error: adminsError } =
-        await supabaseAdmin
-          .from("admins")
-          .select("telegram_user_id")
-          .in("telegram_user_id", telegramUserIds);
-
-      if (adminsError) {
-        throw adminsError;
-      }
-
-      for (const admin of admins ?? []) {
-        adminIds.add(admin.telegram_user_id);
-      }
-    }
-
-    // Формируем историю
+    // Формируем историю бронирований
     const history = bookings.map((booking) => {
       let cancelledByName: string | null = null;
       let cancelledByRole: string | null = null;
 
       if (booking.status === "cancelled") {
         if (booking.cancelled_by_actor_type === "admin") {
-          const adminId = booking.cancelled_by_telegram_user_id;
-
           cancelledByRole = "Администратор";
+
+          const adminId = booking.cancelled_by_telegram_user_id;
 
           cancelledByName =
             adminId !== null
-              ? telegramNames.get(adminId) ?? "Имя не указано"
-              : "Имя не указано";
-        } else if (
-          booking.cancelled_by_actor_type === "resident"
-        ) {
+              ? telegramNames.get(adminId) ?? "Данные не сохранены"
+              : "Данные не сохранены";
+        } else if (booking.cancelled_by_actor_type === "resident") {
           cancelledByRole = "Жилец";
 
           if (booking.cancelled_by_max_user_id !== null) {
             cancelledByName =
               maxNames.get(booking.cancelled_by_max_user_id) ??
-              "Имя не указано";
+              "Данные не сохранены";
           } else if (
             booking.cancelled_by_telegram_user_id !== null
           ) {
             cancelledByName =
               telegramNames.get(
                 booking.cancelled_by_telegram_user_id
-              ) ?? "Имя не указано";
+              ) ?? "Данные не сохранены";
           } else {
-            cancelledByName = "Имя не указано";
+            cancelledByName = "Данные не сохранены";
           }
         } else {
-          cancelledByRole = "Не указано";
-          cancelledByName = "Не указано";
+          cancelledByRole = "Данные не сохранены";
+          cancelledByName = "Данные не сохранены";
         }
       }
 
@@ -234,6 +217,7 @@ export async function GET(request: NextRequest) {
         startTime: booking.start_time,
         endTime: booking.end_time,
         status: booking.status,
+        createdAt: booking.created_at,
         cancelledAt: booking.cancelled_at,
         cancelledByName,
         cancelledByRole,

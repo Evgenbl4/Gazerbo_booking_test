@@ -42,6 +42,7 @@ type BookingHistoryItem = {
   startTime: string;
   endTime: string;
   status: "completed" | "cancelled";
+  createdAt: string;
   cancelledAt: string | null;
   cancelledByName: string | null;
   cancelledByRole: string | null;
@@ -666,7 +667,7 @@ export default function ProfilePage() {
   const platformLabel = (value: Platform) =>
     value === "max" ? "MAX" : "Telegram";
 
-  // Форматирование даты
+  // Форматирование даты бронирования
   function formatBookingDate(value: string) {
     const parts = value.split("-");
 
@@ -675,9 +676,31 @@ export default function ProfilePage() {
     return `${parts[2]}.${parts[1]}.${parts[0]}`;
   }
 
-  // Форматирование времени
+  // Форматирование времени использования беседки
   function formatBookingTime(value: string) {
     return value.slice(0, 5);
+  }
+
+  // Форматирование даты и времени создания или отмены
+  function formatHistoryDateTime(value: string | null) {
+    if (!value) {
+      return "Данные не сохранены";
+    }
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+      return "Данные не сохранены";
+    }
+
+    return new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "Europe/Moscow",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
   }
 
   // Встроенное подтверждение отвязки
@@ -1213,7 +1236,7 @@ export default function ProfilePage() {
 
                       <div className="mt-3 rounded-xl bg-slate-50 p-3">
                         <p className="text-sm text-slate-600">
-                          Дата:
+                          Дата бронирования:
                         </p>
 
                         <p className="mt-1 font-bold text-slate-900">
@@ -1221,7 +1244,7 @@ export default function ProfilePage() {
                         </p>
 
                         <p className="mt-3 text-sm text-slate-600">
-                          Время:
+                          Время использования:
                         </p>
 
                         <p className="mt-1 font-bold text-slate-900">
@@ -1230,18 +1253,36 @@ export default function ProfilePage() {
                           {formatBookingTime(booking.endTime)}
                         </p>
 
+                        <p className="mt-3 text-sm text-slate-600">
+                          Бронь создана:
+                        </p>
+
+                        <p className="mt-1 font-bold text-slate-900">
+                          {formatHistoryDateTime(booking.createdAt)}
+                        </p>
+
                         {booking.status === "cancelled" && (
                           <>
+                            <div className="my-3 border-t border-slate-200" />
+
+                            <p className="text-sm text-slate-600">
+                              Бронь отменена:
+                            </p>
+
+                            <p className="mt-1 font-bold text-slate-900">
+                              {formatHistoryDateTime(booking.cancelledAt)}
+                            </p>
+
                             <p className="mt-3 text-sm text-slate-600">
                               Кто отменил:
                             </p>
 
                             <p className="mt-1 font-bold text-slate-900">
-                              {booking.cancelledByName || "Не указано"}
+                              {booking.cancelledByName || "Данные не сохранены"}
                             </p>
 
                             <p className="mt-1 text-xs font-medium text-slate-600">
-                              {booking.cancelledByRole || "Роль не указана"}
+                              {booking.cancelledByRole || "Данные не сохранены"}
                             </p>
                           </>
                         )}
