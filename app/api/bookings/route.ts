@@ -3,16 +3,24 @@ import { parse, validate } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
 import { checkTelegramGroupMembership } from "@/app/lib/telegram-group";
 
-// Telegram ID создателя проекта — получатель уведомлений
-const NOTIFICATION_ADMIN_ID = "104613886";
+// Безопасное экранирование текста для HTML-сообщений Telegram
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
-// Отправка уведомления создателю
-async function sendAdminNotification(message: string) {
+// Отправка сообщения через Telegram Bot API
+async function sendTelegramMessage(
+  chatId: string | number,
+  message: string
+) {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
 
   if (!botToken) {
     console.error("Не настроен TELEGRAM_BOT_TOKEN");
-    return;
+    return false;
   }
 
   try {
@@ -24,7 +32,7 @@ async function sendAdminNotification(message: string) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          chat_id: NOTIFICATION_ADMIN_ID,
+          chat_id: chatId,
           text: message,
           parse_mode: "HTML",
         }),
@@ -34,10 +42,166 @@ async function sendAdminNotification(message: string) {
     const result = await response.json();
 
     if (!response.ok || !result.ok) {
-      console.error("Не удалось отправить уведомление:", result);
+      console.error(
+        `Не удалось отправить сообщение Telegram пользователю ${chatId}:`,
+        result
+      );
+      return false;
     }
+
+    return true;
   } catch (error) {
-    console.error("Ошибка отправки уведомления:", error);
+    console.error(
+      `Ошибка отправки сообщения Telegram пользователю ${chatId}:`,
+      error
+    );
+    return false;
+  }
+}
+
+// Получение Telegram ID всех администраторов
+async function getAllAdminTelegramIds(): Promise<string[]> {
+  try {
+    const { data: admins, error: adminsError } = await supabaseAdmin
+      .from("admins")
+      .select("telegram_user_id");
+
+    if (adminsError) {
+      console.error(
+        "Ошибка загрузки списка администраторов:",
+        adminsError
+      );
+      return [];
+    }
+
+    const telegramUserIds = [
+      ...new Set(
+        (admins ?? [])
+          .map((admin) => admin.telegram_user_id)
+          .filter((id): id is number => typeof id === "number")
+      ),
+    ];
+
+    if (telegramUserIds.length === 0) {
+      return [];
+    }
+
+    const { data: telegramUsers, error: usersError } =
+      await supabaseAdmin
+        .from("telegram_users")
+        .select("id, telegram_id")
+        .in("id", telegramUserIds);
+
+    if (usersError) {
+      console.error(
+        "Ошибка загрузки Telegram ID администраторов:",
+        usersError
+      );
+      return [];
+    }
+
+    return [
+      ...new Set(
+        (telegramUsers ?? [])
+          .map((user) => String(user.telegram_id))
+          .filter((id) => id.length > 0)
+      ),
+    ];
+  } catch (error) {
+    console.error("Ошибка получения администраторов:", error);
+    return [];
+  }
+}
+
+// Уведомление всем администраторам
+async function sendAdminNotifications(message: string) {
+  const adminTelegramIds = await getAllAdminTelegramIds();
+
+  if (adminTelegramIds.length === 0) {
+    console.error("Не найдены Telegram ID администраторов");
+    return;
+  }
+
+  const results = await Promise.allSettled(
+    adminTelegramIds.map((telegramId) =>
+      sendTelegramMessage(telegramId, message)
+    )
+  );
+
+  results.forEach((result, index) => {
+    if (
+      result.status === "rejected" ||
+      (result.status === "fulfilled" && !result.value)
+    ) {
+      console.error(
+        `Не удалось уведомить администратора ${adminTelegramIds[index]}`
+      );
+    }
+  });
+}
+
+// Отправка кода доступа, инструкции и информации о бронировании жильцу
+async function sendAccessInformation(
+  telegramId: string,
+  bookingDate: string,
+  startTime: string,
+  endTime: string,
+  gazeboNumber: number
+) {
+  try {
+    const { data: settings, error } = await supabaseAdmin
+      .from("gazebo_access_settings")
+      .select("access_code, instruction")
+      .eq("id", 1)
+      .single();
+
+    if (error || !settings) {
+      console.error("Не удалось загрузить настройки доступа:", error);
+      return;
+    }
+
+    if (!settings.access_code) {
+      console.error(
+        "Код доступа не настроен. Сообщение жильцу не отправлено."
+      );
+      return;
+    }
+
+    // Преобразуем дату YYYY-MM-DD в DD.MM.YY
+    const [year, month, day] = bookingDate.split("-");
+    const formattedDate = `${day}.${month}.${year.slice(-2)}`;
+
+    // Преобразуем время 15:00 в 15.00
+    const formattedStartTime = startTime.replace(":", ".");
+    const formattedEndTime = endTime.replace(":", ".");
+
+    const instruction = settings.instruction?.trim();
+
+    const message = [
+      "✅ <b>Ваше бронирование подтверждено!</b>",
+      "",
+      `🌿 <b>Беседка №${gazeboNumber}</b>`,
+      `📅 <b>Дата:</b> ${formattedDate}`,
+      `🕒 <b>Время:</b> ${formattedStartTime}–${formattedEndTime}`,
+      "",
+      "🔐 <b>Код доступа:</b>",
+      `<code>${escapeHtml(settings.access_code)}</code>`,
+      "",
+      instruction
+        ? `<b>Инструкция для жильцов:</b>\n${escapeHtml(instruction)}`
+        : "",
+      "",
+      "Желаем приятного отдыха! 🌿",
+    ]
+      .filter((line) => line !== "")
+      .join("\n");
+
+    await sendTelegramMessage(telegramId, message);
+  } catch (error) {
+    console.error(
+      "Ошибка отправки информации о доступе жильцу:",
+      error
+    );
   }
 }
 
@@ -300,7 +464,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: "Доступ к бронированию есть только у участников группы жильцов.",
+          error:
+            "Доступ к бронированию есть только у участников группы жильцов.",
           code: "GROUP_MEMBERSHIP_REQUIRED",
         },
         { status: 403 }
@@ -406,19 +571,32 @@ export async function POST(request: NextRequest) {
       ? `@${telegramData.user.username}`
       : "не указан";
 
-    const message = [
+    // Подготавливаем уведомление администраторам
+    const adminMessage = [
       "📅 <b>НОВОЕ БРОНИРОВАНИЕ!</b>",
       "",
-      `👤 Пользователь: ${firstName} ${lastName}`.trim(),
-      `🔹 Telegram: ${username}`,
+      `👤 Пользователь: ${escapeHtml(
+        `${firstName} ${lastName}`.trim()
+      )}`,
+      `🔹 Telegram: ${escapeHtml(username)}`,
       `🏠 Помещение: ${unitName} №${unit.unit_number}`,
       `🌿 Беседка №${gazeboNumber}`,
       `📆 Дата: ${bookingDate}`,
       `🕒 Время: ${startTime}–${endTime}`,
+      `⏱ Продолжительность: ${durationHours} ч.`,
     ].join("\n");
 
-    // Уведомление не должно влиять на успешное создание брони
-    await sendAdminNotification(message);
+    // Уведомления не должны влиять на успешное создание брони
+    await Promise.allSettled([
+      sendAccessInformation(
+        telegramId,
+        bookingDate,
+        startTime,
+        endTime,
+        gazeboNumber
+      ),
+      sendAdminNotifications(adminMessage),
+    ]);
 
     return NextResponse.json({
       success: true,
