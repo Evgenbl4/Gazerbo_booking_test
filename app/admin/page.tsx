@@ -15,10 +15,12 @@ type Booking = {
     | {
         unit_type: string;
         unit_number: number;
+        unit_letter?: string;
       }
     | {
         unit_type: string;
         unit_number: number;
+        unit_letter?: string;
       }[]
     | null;
 };
@@ -36,6 +38,7 @@ type LogEntry = {
   id: number;
   actor_type: string;
   telegram_user_id: number | null;
+  max_user_id: number | null;
   unit_id: number | null;
   action: string;
   booking_id: number | null;
@@ -49,6 +52,28 @@ type LogEntry = {
   created_at: string;
   unit_type: string | null;
   unit_number: number | null;
+  unit_letter: string | null;
+  actor_name: string | null;
+  booked_by_name: string | null;
+  cancelled_by_name: string | null;
+};
+
+type UnitMember = {
+  id: number;
+  unit_id: number;
+  platform: "telegram" | "max";
+  status: string;
+  created_at: string | null;
+  user_name: string;
+  username: string | null;
+};
+
+type BoundUnit = {
+  id: number;
+  unit_type: string;
+  unit_number: number;
+  unit_letter: string | null;
+  members: UnitMember[];
 };
 
 type AccessSettings = {
@@ -81,7 +106,7 @@ export default function AdminPage() {
   const [initData, setInitData] = useState("");
 
   const [activeTab, setActiveTab] = useState<
-    "management" | "logs" | "access"
+    "management" | "logs" | "access" | "members"
   >("management");
 
   const [logSearch, setLogSearch] = useState("");
@@ -105,6 +130,11 @@ export default function AdminPage() {
   const [accessSettingsSaving, setAccessSettingsSaving] = useState(false);
   const [accessSettingsLoaded, setAccessSettingsLoaded] = useState(false);
   const [accessUpdatedAt, setAccessUpdatedAt] = useState("");
+
+  const [boundUnits, setBoundUnits] = useState<BoundUnit[]>([]);
+  const [selectedUnitId, setSelectedUnitId] = useState("");
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [unbindingId, setUnbindingId] = useState<string | null>(null);
 
   const loadBlocks = async (telegramInitData: string) => {
     const response = await fetch("/api/admin/blocks", {
@@ -165,6 +195,94 @@ export default function AdminPage() {
       setLogs(result.logs || []);
     } finally {
       setLogsLoading(false);
+    }
+  };
+
+  const loadBoundUnits = async (telegramInitData: string) => {
+    setMembersLoading(true);
+
+    try {
+      const response = await fetch("/api/admin/unit-members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ initData: telegramInitData }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось загрузить привязанные помещения."
+        );
+      }
+
+      const units: BoundUnit[] = result.units || [];
+      setBoundUnits(units);
+
+      if (
+        selectedUnitId &&
+        !units.some((unit) => String(unit.id) === selectedUnitId)
+      ) {
+        setSelectedUnitId("");
+      }
+    } finally {
+      setMembersLoading(false);
+    }
+  };
+
+  const unbindMember = async (member: UnitMember) => {
+    const platformName =
+      member.platform === "telegram" ? "Telegram" : "MAX";
+
+    const confirmed = window.confirm(
+      `Отвязать аккаунт ${member.user_name} (${platformName}) от помещения?`
+    );
+
+    if (!confirmed) return;
+
+    const requestId = `${member.platform}-${member.id}`;
+
+    try {
+      setError("");
+      setSuccess("");
+      setUnbindingId(requestId);
+
+      const response = await fetch("/api/admin/unit-members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          initData,
+          action: "unbind",
+          platform: member.platform,
+          membershipId: member.id,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Не удалось отвязать аккаунт.");
+      }
+
+      await loadBoundUnits(initData);
+      await loadLogs(initData);
+
+      setSuccess(
+        `Аккаунт ${member.user_name} (${platformName}) успешно отвязан.`
+      );
+    } catch (err) {
+      console.error(err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ошибка при отвязке аккаунта."
+      );
+    } finally {
+      setUnbindingId(null);
     }
   };
 
@@ -288,15 +406,11 @@ export default function AdminPage() {
 
     const waitForTelegramInitData = async (): Promise<string> => {
       for (let attempt = 0; attempt < 100; attempt++) {
-        if (cancelled) {
-          return "";
-        }
+        if (cancelled) return "";
 
         const telegramInitData = window.Telegram?.WebApp?.initData;
 
-        if (telegramInitData) {
-          return telegramInitData;
-        }
+        if (telegramInitData) return telegramInitData;
 
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -308,9 +422,7 @@ export default function AdminPage() {
       try {
         const telegramInitData = await waitForTelegramInitData();
 
-        if (cancelled) {
-          return;
-        }
+        if (cancelled) return;
 
         if (!telegramInitData) {
           setError(
@@ -336,9 +448,7 @@ export default function AdminPage() {
 
         const result = await response.json();
 
-        if (cancelled) {
-          return;
-        }
+        if (cancelled) return;
 
         if (!response.ok || !result.success) {
           setError(result.error || "Не удалось загрузить бронирования.");
@@ -351,6 +461,7 @@ export default function AdminPage() {
         await loadBlocks(telegramInitData);
         await loadLogs(telegramInitData);
         await loadAccessSettings(telegramInitData);
+        await loadBoundUnits(telegramInitData);
       } catch (err) {
         console.error("Ошибка загрузки панели администратора:", err);
 
@@ -362,9 +473,7 @@ export default function AdminPage() {
           );
         }
       } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        if (!cancelled) setLoading(false);
       }
     };
 
@@ -550,21 +659,31 @@ export default function AdminPage() {
 
     if (!unit) return "Помещение не найдено";
 
+    const letter = unit.unit_letter ? ` ${unit.unit_letter}` : "";
+
     return unit.unit_type === "flat"
-      ? `Квартира №${unit.unit_number}`
-      : `Апартамент №${unit.unit_number}`;
+      ? `Квартира №${unit.unit_number}${letter}`
+      : `Апартамент №${unit.unit_number}${letter}`;
   };
 
   const getLogUnitLabel = (log: LogEntry) => {
-    if (log.unit_type === "flat" && log.unit_number !== null) {
-      return `Квартира №${log.unit_number}`;
-    }
+    if (log.unit_type && log.unit_number !== null) {
+      const letter = log.unit_letter ? ` ${log.unit_letter}` : "";
 
-    if (log.unit_type === "apartment" && log.unit_number !== null) {
-      return `Апартамент №${log.unit_number}`;
+      return log.unit_type === "flat"
+        ? `Квартира №${log.unit_number}${letter}`
+        : `Апартамент №${log.unit_number}${letter}`;
     }
 
     return "Помещение не указано";
+  };
+
+  const getBoundUnitLabel = (unit: BoundUnit) => {
+    const letter = unit.unit_letter ? ` ${unit.unit_letter}` : "";
+
+    return unit.unit_type === "flat"
+      ? `Квартира №${unit.unit_number}${letter}`
+      : `Апартамент №${unit.unit_number}${letter}`;
   };
 
   const actionLabels: Record<string, string> = {
@@ -580,9 +699,8 @@ export default function AdminPage() {
     unit_member_removed: "Аккаунт жильца удалён",
   };
 
-  const getActionLabel = (action: string) => {
-    return actionLabels[action] || "Другое действие";
-  };
+  const getActionLabel = (action: string) =>
+    actionLabels[action] || "Другое действие";
 
   const getActorLabel = (actorType: string) => {
     if (actorType === "admin") return "Администратор";
@@ -595,22 +713,24 @@ export default function AdminPage() {
     const unit = getLogUnitLabel(log);
 
     const removedName =
-      typeof details.removedFirstName === "string"
-        ? details.removedFirstName
-        : "";
+      typeof details.removedUserName === "string"
+        ? details.removedUserName
+        : typeof details.removedFirstName === "string"
+          ? details.removedFirstName
+          : "";
 
     switch (log.action) {
       case "booking_created":
-        return `${unit} забронировал беседку №${log.gazebo_number ?? "?"}.`;
+        return `${log.booked_by_name || log.actor_name || "Жилец"} забронировал беседку №${log.gazebo_number ?? "?"} для помещения ${unit}.`;
 
       case "booking_cancelled":
-        return `${unit}: бронирование беседки №${log.gazebo_number ?? "?"} отменено.`;
+        return `Бронирование беседки №${log.gazebo_number ?? "?"} для помещения ${unit} отменил: ${log.cancelled_by_name || log.actor_name || "неизвестно"}.`;
 
       case "block_created":
-        return `Администратор закрыл беседку №${log.gazebo_number ?? "?"}.`;
+        return "Администратор закрыл беседку.";
 
       case "block_removed":
-        return `Администратор снял закрытие беседки №${log.gazebo_number ?? "?"}.`;
+        return "Администратор снял закрытие беседки.";
 
       case "unit_binding_created":
         return `Аккаунт жильца привязан к помещению: ${unit}.`;
@@ -619,7 +739,9 @@ export default function AdminPage() {
         return `Для помещения ${unit} запрошена привязка второго аккаунта.`;
 
       case "unit_unbound":
-        return `Жилец отвязал свой аккаунт от помещения ${unit}.`;
+        return log.actor_type === "admin"
+          ? `Администратор отвязал аккаунт ${removedName || "жильца"} от помещения ${unit}.`
+          : `Жилец отвязал свой аккаунт от помещения ${unit}.`;
 
       case "unit_member_approved":
         return `Заявка на добавление второго жильца в помещение ${unit} подтверждена.`;
@@ -637,14 +759,13 @@ export default function AdminPage() {
     }
   };
 
-  const formatDate = (date: string) => {
-    return new Date(`${date}T12:00:00`).toLocaleDateString("ru-RU");
-  };
+  const formatDate = (date: string) =>
+    new Date(`${date}T12:00:00`).toLocaleDateString("ru-RU");
 
   const formatTime = (time: string) => time.slice(0, 5);
 
-  const formatLogDateTime = (date: string) => {
-    return new Date(date).toLocaleString("ru-RU", {
+  const formatLogDateTime = (date: string) =>
+    new Date(date).toLocaleString("ru-RU", {
       timeZone: "Europe/Moscow",
       day: "2-digit",
       month: "long",
@@ -652,7 +773,10 @@ export default function AdminPage() {
       hour: "2-digit",
       minute: "2-digit",
     });
-  };
+
+  const selectedUnit = boundUnits.find(
+    (unit) => String(unit.id) === selectedUnitId
+  );
 
   const filteredLogs = logs.filter((log) => {
     const matchesAction =
@@ -665,6 +789,9 @@ export default function AdminPage() {
       getActionLabel(log.action),
       getLogDescription(log),
       getActorLabel(log.actor_type),
+      log.actor_name || "",
+      log.booked_by_name || "",
+      log.cancelled_by_name || "",
       getLogUnitLabel(log),
       log.gazebo_number ? `Беседка №${log.gazebo_number}` : "",
       log.booking_id ? `Бронь ${log.booking_id}` : "",
@@ -676,11 +803,11 @@ export default function AdminPage() {
       .join(" ")
       .toLowerCase();
 
-    const matchesSearch = searchText.includes(
-      logSearch.toLowerCase().trim()
+    return (
+      matchesAction &&
+      matchesActor &&
+      searchText.includes(logSearch.toLowerCase().trim())
     );
-
-    return matchesAction && matchesActor && matchesSearch;
   });
 
   if (loading) {
@@ -747,42 +874,30 @@ export default function AdminPage() {
           </div>
         )}
 
-        <div className="mb-6 grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab("management")}
-            className={`rounded-xl px-2 py-3 text-sm font-bold ${
-              activeTab === "management"
-                ? "bg-blue-800 text-white"
-                : "bg-white text-slate-800 shadow"
-            }`}
-          >
-            Управление
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("logs")}
-            className={`rounded-xl px-2 py-3 text-sm font-bold ${
-              activeTab === "logs"
-                ? "bg-blue-800 text-white"
-                : "bg-white text-slate-800 shadow"
-            }`}
-          >
-            Журнал ({logs.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("access")}
-            className={`rounded-xl px-2 py-3 text-sm font-bold ${
-              activeTab === "access"
-                ? "bg-blue-800 text-white"
-                : "bg-white text-slate-800 shadow"
-            }`}
-          >
-            Доступ
-          </button>
+        <div className="mb-6 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {[
+            ["management", "Управление"],
+            ["members", "Привязанные помещения"],
+            ["logs", `Журнал (${logs.length})`],
+            ["access", "Доступ"],
+          ].map(([tab, label]) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() =>
+                setActiveTab(
+                  tab as "management" | "members" | "logs" | "access"
+                )
+              }
+              className={`rounded-xl px-2 py-3 text-sm font-bold ${
+                activeTab === tab
+                  ? "bg-blue-800 text-white"
+                  : "bg-white text-slate-800 shadow"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         {activeTab === "management" && (
@@ -822,7 +937,7 @@ export default function AdminPage() {
                   />
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:gap-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-sm font-semibold text-slate-800">
                       Время начала
@@ -1013,6 +1128,140 @@ export default function AdminPage() {
           </>
         )}
 
+        {activeTab === "members" && (
+          <section className="rounded-2xl bg-white p-5 shadow-sm">
+            <div className="mb-4">
+              <h2 className="text-xl font-bold text-slate-900">
+                Привязанные помещения
+              </h2>
+
+              <p className="mt-1 text-sm leading-relaxed text-slate-600">
+                Выберите помещение, чтобы посмотреть привязанные аккаунты
+                Telegram и MAX. Можно отвязать каждый аккаунт отдельно.
+              </p>
+            </div>
+
+            {membersLoading ? (
+              <div className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-600">
+                Загружаем привязки...
+              </div>
+            ) : boundUnits.length === 0 ? (
+              <div className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-600">
+                Сейчас нет привязанных помещений.
+              </div>
+            ) : (
+              <>
+                <label
+                  htmlFor="bound-unit"
+                  className="mb-2 block text-sm font-semibold text-slate-800"
+                >
+                  Выберите помещение
+                </label>
+
+                <select
+                  id="bound-unit"
+                  value={selectedUnitId}
+                  onChange={(e) => setSelectedUnitId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-900"
+                >
+                  <option value="">Выберите помещение из списка</option>
+
+                  {boundUnits.map((unit) => (
+                    <option key={unit.id} value={unit.id}>
+                      {getBoundUnitLabel(unit)} — аккаунтов:{" "}
+                      {unit.members.length}
+                    </option>
+                  ))}
+                </select>
+
+                {selectedUnit && (
+                  <div className="mt-5">
+                    <div className="mb-3 rounded-xl bg-blue-50 p-4">
+                      <h3 className="font-bold text-blue-950">
+                        {getBoundUnitLabel(selectedUnit)}
+                      </h3>
+
+                      <p className="mt-1 text-sm text-blue-800">
+                        Привязанных аккаунтов: {selectedUnit.members.length}
+                      </p>
+                    </div>
+
+                    <div className="space-y-3">
+                      {selectedUnit.members.map((member) => {
+                        const requestId = `${member.platform}-${member.id}`;
+
+                        return (
+                          <div
+                            key={requestId}
+                            className="rounded-xl border border-slate-200 p-4"
+                          >
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">
+                                {member.user_name}
+                              </span>
+
+                              <span
+                                className={`rounded-full px-3 py-1 text-xs font-bold ${
+                                  member.status === "active"
+                                    ? "bg-green-100 text-green-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {member.status === "active"
+                                  ? "Активен"
+                                  : member.status === "pending"
+                                    ? "Ожидает подтверждения"
+                                    : member.status}
+                              </span>
+                            </div>
+
+                            <div className="space-y-1 text-sm text-slate-700">
+                              <p>
+                                <strong>Платформа:</strong>{" "}
+                                {member.platform === "telegram"
+                                  ? "Telegram"
+                                  : "MAX"}
+                              </p>
+
+                              {member.username && (
+                                <p>
+                                  <strong>Логин:</strong> @{member.username}
+                                </p>
+                              )}
+
+                              {member.created_at && (
+                                <p>
+                                  <strong>Дата привязки:</strong>{" "}
+                                  {formatLogDateTime(member.created_at)}
+                                </p>
+                              )}
+
+                              <p>
+                                <strong>Номер записи:</strong> {member.id}
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => unbindMember(member)}
+                              disabled={unbindingId !== null}
+                              className="mt-4 w-full rounded-xl bg-red-700 py-3 font-bold text-white active:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {unbindingId === requestId
+                                ? "Отвязываем..."
+                                : "Отвязать этот аккаунт"}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
         {activeTab === "access" && (
           <section className="rounded-2xl bg-white p-5 shadow-sm">
             <h2 className="mb-2 text-xl font-bold text-slate-900">
@@ -1180,9 +1429,7 @@ export default function AdminPage() {
                     <option value="booking_cancelled">
                       Отмена бронирования
                     </option>
-                    <option value="block_created">
-                      Закрытие беседки
-                    </option>
+                    <option value="block_created">Закрытие беседки</option>
                     <option value="block_removed">
                       Снятие закрытия беседки
                     </option>
@@ -1192,9 +1439,7 @@ export default function AdminPage() {
                     <option value="unit_binding_requested">
                       Запрос второго аккаунта
                     </option>
-                    <option value="unit_unbound">
-                      Отвязка аккаунта
-                    </option>
+                    <option value="unit_unbound">Отвязка аккаунта</option>
                     <option value="unit_member_approved">
                       Подтверждение второго жильца
                     </option>
@@ -1271,6 +1516,39 @@ export default function AdminPage() {
                     </p>
 
                     <div className="space-y-1 text-sm text-slate-700">
+                      {log.actor_name && (
+                        <p>
+                          <strong>Кто выполнил действие:</strong>{" "}
+                          {log.actor_name}
+                        </p>
+                      )}
+
+                      {log.action === "booking_created" &&
+                        log.booked_by_name && (
+                          <p>
+                            <strong>Кто забронировал:</strong>{" "}
+                            {log.booked_by_name}
+                          </p>
+                        )}
+
+                      {log.action === "booking_cancelled" && (
+                        <>
+                          {log.booked_by_name && (
+                            <p>
+                              <strong>Кто забронировал:</strong>{" "}
+                              {log.booked_by_name}
+                            </p>
+                          )}
+
+                          {log.cancelled_by_name && (
+                            <p>
+                              <strong>Кто отменил:</strong>{" "}
+                              {log.cancelled_by_name}
+                            </p>
+                          )}
+                        </>
+                      )}
+
                       <p>
                         <strong>Помещение:</strong>{" "}
                         {getLogUnitLabel(log)}
