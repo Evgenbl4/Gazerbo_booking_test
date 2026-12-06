@@ -7,6 +7,9 @@ export const runtime = "nodejs";
 
 const NOTIFICATION_ADMIN_ID = "104613886";
 
+const LETTERED_APARTMENTS = [10, 14, 22, 39, 43];
+const APARTMENT_LETTER = "А";
+
 function escapeHtml(value: unknown): string {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -48,8 +51,14 @@ async function sendAdminNotification(message: string) {
   }
 }
 
-function getUnitName(unitType: string, unitNumber: number) {
-  return `${unitType === "flat" ? "Квартира" : "Апартаменты"} №${unitNumber}`;
+function getUnitName(
+  unitType: string,
+  unitNumber: number,
+  unitLetter = ""
+) {
+  const name = unitType === "flat" ? "Квартира" : "Апартаменты";
+
+  return `${name} №${unitNumber}${unitLetter}`;
 }
 
 async function getTelegramUser(initData: unknown) {
@@ -187,7 +196,7 @@ export async function GET(request: Request) {
 
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
-      .select("unit_type, unit_number")
+      .select("unit_type, unit_number, unit_letter")
       .eq("id", membership.unit_id)
       .single();
 
@@ -202,6 +211,7 @@ export async function GET(request: Request) {
         status: membership.status,
         unitType: unit.unit_type,
         unitNumber: unit.unit_number,
+        unitLetter: unit.unit_letter || "",
       },
     });
   } catch (error) {
@@ -227,14 +237,28 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { initData, unitType, unitNumber } = body;
+
+    const {
+      initData,
+      unitType,
+      unitNumber,
+      unitLetter: requestedLetter,
+    } = body;
+
+    const number = Number(unitNumber);
+
+    const unitLetter =
+      typeof requestedLetter === "string"
+        ? requestedLetter
+        : "";
 
     if (
       typeof initData !== "string" ||
       !initData ||
       !["flat", "apartment"].includes(unitType) ||
-      !Number.isInteger(Number(unitNumber)) ||
-      Number(unitNumber) < 1
+      !Number.isInteger(number) ||
+      number < 1 ||
+      !["", APARTMENT_LETTER].includes(unitLetter)
     ) {
       return NextResponse.json(
         {
@@ -245,17 +269,39 @@ export async function POST(request: Request) {
       );
     }
 
-    const number = Number(unitNumber);
-    const maxNumber = unitType === "flat" ? 136 : 56;
+    if (unitType === "flat") {
+      if (number > 136 || unitLetter !== "") {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Такого помещения не существует",
+          },
+          { status: 400 }
+        );
+      }
+    } else {
+      if (unitLetter === "" && number > 56) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Такого помещения не существует",
+          },
+          { status: 400 }
+        );
+      }
 
-    if (number > maxNumber) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Такого помещения не существует",
-        },
-        { status: 400 }
-      );
+      if (
+        unitLetter === APARTMENT_LETTER &&
+        !LETTERED_APARTMENTS.includes(number)
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Такого помещения с литерой А не существует",
+          },
+          { status: 400 }
+        );
+      }
     }
 
     const user = await getTelegramUser(initData);
@@ -272,9 +318,10 @@ export async function POST(request: Request) {
 
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
-      .select("id, unit_type, unit_number")
+      .select("id, unit_type, unit_number, unit_letter")
       .eq("unit_type", unitType)
       .eq("unit_number", number)
+      .eq("unit_letter", unitLetter)
       .single();
 
     if (unitError || !unit) {
@@ -390,6 +437,7 @@ export async function POST(request: Request) {
       details: {
         unitType,
         unitNumber: number,
+        unitLetter,
         membershipStatus: status,
       },
     });
@@ -400,7 +448,11 @@ export async function POST(request: Request) {
         : "📩 <b>НОВАЯ ЗАЯВКА НА ПРИВЯЗКУ ЧЕРЕЗ TELEGRAM</b>",
       "",
       getTelegramUserInfo(user),
-      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      `🏠 Помещение: ${getUnitName(
+        unit.unit_type,
+        unit.unit_number,
+        unit.unit_letter
+      )}`,
       "",
       status === "active"
         ? "✅ Аккаунт автоматически привязан к помещению."
@@ -513,7 +565,7 @@ export async function DELETE(request: Request) {
 
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
-      .select("unit_type, unit_number")
+      .select("unit_type, unit_number, unit_letter")
       .eq("id", membership.unit_id)
       .single();
 
@@ -551,6 +603,7 @@ export async function DELETE(request: Request) {
       details: {
         unitType: unit.unit_type,
         unitNumber: unit.unit_number,
+        unitLetter: unit.unit_letter || "",
         previousStatus: membership.status,
       },
     });
@@ -559,7 +612,11 @@ export async function DELETE(request: Request) {
       "🔓 <b>ОТВЯЗКА ПОМЕЩЕНИЯ ЧЕРЕЗ TELEGRAM</b>",
       "",
       getTelegramUserInfo(user),
-      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      `🏠 Помещение: ${getUnitName(
+        unit.unit_type,
+        unit.unit_number,
+        unit.unit_letter
+      )}`,
       `📌 Предыдущий статус: ${
         membership.status === "active"
           ? "подтверждённая привязка"

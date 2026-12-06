@@ -167,11 +167,9 @@ async function sendAccessInformation(
       return;
     }
 
-    // Преобразуем дату YYYY-MM-DD в DD.MM.YY
     const [year, month, day] = bookingDate.split("-");
     const formattedDate = `${day}.${month}.${year.slice(-2)}`;
 
-    // Преобразуем время 15:00 в 15.00
     const formattedStartTime = startTime.replace(":", ".");
     const formattedEndTime = endTime.replace(":", ".");
 
@@ -203,6 +201,11 @@ async function sendAccessInformation(
       error
     );
   }
+}
+
+// Форматирование времени из ответа базы данных
+function formatTime(value: string): string {
+  return value.slice(0, 5);
 }
 
 // Получение бронирований и закрытий для календаря
@@ -278,13 +281,14 @@ export async function GET(request: NextRequest) {
       id: number;
       unit_type: "flat" | "apartment";
       unit_number: number;
+      unit_letter: string;
     }[] = [];
 
     if (unitIds.length > 0) {
       const { data: unitsData, error: unitsError } =
         await supabaseAdmin
           .from("units")
-          .select("id, unit_type, unit_number")
+          .select("id, unit_type, unit_number, unit_letter")
           .in("id", unitIds);
 
       if (unitsError) {
@@ -315,6 +319,7 @@ export async function GET(request: NextRequest) {
         gazebo_number: booking.gazebo_number,
         unit_type: unit?.unit_type ?? null,
         unit_number: unit?.unit_number ?? null,
+        unit_letter: unit?.unit_letter ?? "",
       };
     });
 
@@ -347,6 +352,7 @@ export async function POST(request: NextRequest) {
       startTime,
       durationHours,
       gazeboNumber,
+      untilEndOfDay,
     } = body;
 
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -366,7 +372,8 @@ export async function POST(request: NextRequest) {
       !bookingDate ||
       !startTime ||
       durationHours === undefined ||
-      gazeboNumber === undefined
+      gazeboNumber === undefined ||
+      typeof untilEndOfDay !== "boolean"
     ) {
       return NextResponse.json(
         {
@@ -397,18 +404,87 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const [startHour, startMinute] = startTime.split(":").map(Number);
+
     if (
-      !Number.isInteger(durationHours) ||
-      durationHours < 1 ||
-      durationHours > 6
+      !Number.isInteger(startHour) ||
+      !Number.isInteger(startMinute) ||
+      startHour < 10 ||
+      startHour >= 23 ||
+      startMinute !== 0
     ) {
       return NextResponse.json(
         {
           success: false,
-          error: "Длительность должна быть от 1 до 6 часов.",
+          error: "Время начала должно быть целым часом с 10:00 до 22:00.",
         },
         { status: 400 }
       );
+    }
+
+    if (!Number.isInteger(durationHours)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Некорректная продолжительность бронирования.",
+        },
+        { status: 400 }
+      );
+    }
+
+    let actualDurationHours: number;
+    let endTime: string;
+
+    if (untilEndOfDay) {
+      actualDurationHours = 23 - startHour;
+
+      if (actualDurationHours < 2) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "До конца дня должно оставаться не менее 2 часов.",
+          },
+          { status: 400 }
+        );
+      }
+
+      if (durationHours !== actualDurationHours) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Некорректная продолжительность бронирования до конца дня.",
+          },
+          { status: 400 }
+        );
+      }
+
+      endTime = "23:00";
+    } else {
+      if (durationHours < 2 || durationHours > 6) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Длительность должна быть от 2 до 6 часов.",
+          },
+          { status: 400 }
+        );
+      }
+
+      actualDurationHours = durationHours;
+
+      const endHour = startHour + actualDurationHours;
+
+      if (endHour > 23) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Бронь должна завершаться не позже 23:00.",
+          },
+          { status: 400 }
+        );
+      }
+
+      endTime = `${String(endHour).padStart(2, "0")}:00`;
     }
 
     if (
@@ -515,7 +591,7 @@ export async function POST(request: NextRequest) {
     const { data: unit, error: unitError } =
       await supabaseAdmin
         .from("units")
-        .select("unit_type, unit_number")
+        .select("unit_type, unit_number, unit_letter")
         .eq("id", membership.unit_id)
         .single();
 
@@ -529,15 +605,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Создаём бронирование через Supabase RPC
+    // Создаём бронирование через новую Supabase RPC
     const { data, error: bookingError } =
-      await supabaseAdmin.rpc("create_gazebo_booking", {
+      await supabaseAdmin.rpc("create_gazebo_booking_v2", {
         p_telegram_user_id: telegramId,
         p_unit_id: membership.unit_id,
         p_booking_date: bookingDate,
         p_start_time: startTime,
-        p_duration_hours: durationHours,
+        p_duration_hours: actualDurationHours,
         p_gazebo_number: gazeboNumber,
+        p_until_end_of_day: untilEndOfDay,
       });
 
     if (bookingError) {
@@ -554,16 +631,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Рассчитываем время окончания
-    const [hours, minutes] = startTime.split(":").map(Number);
-    const endMinutes = hours * 60 + minutes + durationHours * 60;
-
-    const endTime = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(
-      endMinutes % 60
-    ).padStart(2, "0")}`;
+    const confirmedEndTime =
+      data?.end_time
+        ? formatTime(data.end_time)
+        : endTime;
 
     const unitName =
       unit.unit_type === "flat" ? "Квартира" : "Апартаменты";
+
+    const unitLabel = `${unitName} №${unit.unit_number}${unit.unit_letter || ""}`;
 
     const firstName = telegramData.user.first_name || "Не указано";
     const lastName = telegramData.user.last_name || "";
@@ -579,12 +655,15 @@ export async function POST(request: NextRequest) {
         `${firstName} ${lastName}`.trim()
       )}`,
       `🔹 Telegram: ${escapeHtml(username)}`,
-      `🏠 Помещение: ${unitName} №${unit.unit_number}`,
+      `🏠 Помещение: ${escapeHtml(unitLabel)}`,
       `🌿 Беседка №${gazeboNumber}`,
       `📆 Дата: ${bookingDate}`,
-      `🕒 Время: ${startTime}–${endTime}`,
-      `⏱ Продолжительность: ${durationHours} ч.`,
-    ].join("\n");
+      `🕒 Время: ${startTime}–${confirmedEndTime}`,
+      `⏱ Продолжительность: ${actualDurationHours} ч.`,
+      untilEndOfDay ? "🌙 Режим: До конца дня" : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     // Уведомления не должны влиять на успешное создание брони
     await Promise.allSettled([
@@ -592,7 +671,7 @@ export async function POST(request: NextRequest) {
         telegramId,
         bookingDate,
         startTime,
-        endTime,
+        confirmedEndTime,
         gazeboNumber
       ),
       sendAdminNotifications(adminMessage),

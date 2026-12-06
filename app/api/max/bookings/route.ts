@@ -4,7 +4,6 @@ import { validateMaxInitData } from "@/app/lib/max-auth";
 
 export const runtime = "nodejs";
 
-// Безопасное экранирование HTML для Telegram
 function escapeHtml(value: string) {
   return value
     .replace(/&/g, "&amp;")
@@ -12,7 +11,6 @@ function escapeHtml(value: string) {
     .replace(/>/g, "&gt;");
 }
 
-// Отправка сообщения через Telegram
 async function sendTelegramMessage(
   chatId: string | number,
   message: string
@@ -54,7 +52,6 @@ async function sendTelegramMessage(
   }
 }
 
-// Получение Telegram ID всех администраторов
 async function getAllAdminTelegramIds(): Promise<string[]> {
   try {
     const { data: admins, error: adminsError } = await supabaseAdmin
@@ -108,7 +105,6 @@ async function getAllAdminTelegramIds(): Promise<string[]> {
   }
 }
 
-// Отправка уведомлений всем администраторам Telegram
 async function sendAdminNotifications(message: string) {
   const adminTelegramIds = await getAllAdminTelegramIds();
 
@@ -135,7 +131,6 @@ async function sendAdminNotifications(message: string) {
   });
 }
 
-// Отправка личного сообщения пользователю MAX
 async function sendMaxMessage(
   maxUserId: string,
   message: string
@@ -179,7 +174,6 @@ async function sendMaxMessage(
   }
 }
 
-// Отправка кода доступа и инструкции жильцу MAX
 async function sendAccessInformation(
   maxUserId: string,
   bookingDate: string,
@@ -206,11 +200,9 @@ async function sendAccessInformation(
       return;
     }
 
-    // YYYY-MM-DD -> DD.MM.YY
     const [year, month, day] = bookingDate.split("-");
     const formattedDate = `${day}.${month}.${year.slice(-2)}`;
 
-    // 15:00 -> 15.00
     const formattedStartTime = startTime.replace(":", ".");
     const formattedEndTime = endTime.replace(":", ".");
 
@@ -244,6 +236,10 @@ async function sendAccessInformation(
   }
 }
 
+function formatTime(value: string): string {
+  return value.slice(0, 5);
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -255,6 +251,7 @@ export async function POST(request: NextRequest) {
       time,
       duration,
       gazeboNumber,
+      untilEndOfDay,
     } = body ?? {};
 
     if (!initData || typeof initData !== "string") {
@@ -262,6 +259,16 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           error: "Отсутствуют данные авторизации MAX.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (typeof untilEndOfDay !== "boolean") {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Не указан режим продолжительности бронирования.",
         },
         { status: 400 }
       );
@@ -279,8 +286,6 @@ export async function POST(request: NextRequest) {
       typeof time !== "string" ||
       !/^\d{2}:\d{2}$/.test(time) ||
       !Number.isInteger(parsedDuration) ||
-      parsedDuration < 1 ||
-      parsedDuration > 6 ||
       ![1, 2].includes(parsedGazeboNumber)
     ) {
       return NextResponse.json(
@@ -290,6 +295,79 @@ export async function POST(request: NextRequest) {
         },
         { status: 400 }
       );
+    }
+
+    const [startHour, startMinute] = time.split(":").map(Number);
+
+    if (
+      !Number.isInteger(startHour) ||
+      !Number.isInteger(startMinute) ||
+      startHour < 10 ||
+      startHour >= 23 ||
+      startMinute !== 0
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Время начала должно быть целым часом с 10:00 до 22:00.",
+        },
+        { status: 400 }
+      );
+    }
+
+    let actualDuration: number;
+    let calculatedEndTime: string;
+
+    if (untilEndOfDay) {
+      actualDuration = 23 - startHour;
+
+      if (actualDuration < 2) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "До конца дня должно оставаться не менее 2 часов.",
+          },
+          { status: 400 }
+        );
+      }
+
+      if (parsedDuration !== actualDuration) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Некорректная продолжительность бронирования до конца дня.",
+          },
+          { status: 400 }
+        );
+      }
+
+      calculatedEndTime = "23:00";
+    } else {
+      if (parsedDuration < 2 || parsedDuration > 6) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Длительность должна быть от 2 до 6 часов.",
+          },
+          { status: 400 }
+        );
+      }
+
+      actualDuration = parsedDuration;
+
+      const endHour = startHour + actualDuration;
+
+      if (endHour > 23) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Бронь должна завершаться не позже 23:00.",
+          },
+          { status: 400 }
+        );
+      }
+
+      calculatedEndTime = `${String(endHour).padStart(2, "0")}:00`;
     }
 
     // Проверяем подлинность данных MAX
@@ -361,7 +439,7 @@ export async function POST(request: NextRequest) {
     // Получаем информацию о помещении
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
-      .select("unit_type, unit_number")
+      .select("unit_type, unit_number, unit_letter")
       .eq("id", parsedUnitId)
       .single();
 
@@ -377,16 +455,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Создаём бронирование через защищённую SQL-функцию
+    // Создаём бронирование через новую SQL-функцию
     const { data, error: bookingError } = await supabaseAdmin.rpc(
-      "create_gazebo_booking_max",
+      "create_gazebo_booking_max_v2",
       {
         p_max_user_id: user.id,
         p_unit_id: parsedUnitId,
         p_booking_date: date,
         p_start_time: time,
-        p_duration_hours: parsedDuration,
+        p_duration_hours: actualDuration,
         p_gazebo_number: parsedGazeboNumber,
+        p_until_end_of_day: untilEndOfDay,
       }
     );
 
@@ -408,15 +487,9 @@ export async function POST(request: NextRequest) {
     const bookingResult =
       typeof data === "string" ? JSON.parse(data) : data;
 
-    // Рассчитываем время окончания
-    const [hours, minutes] = time.split(":").map(Number);
-    const endMinutes = hours * 60 + minutes + parsedDuration * 60;
-
-    const calculatedEndTime = `${String(
-      Math.floor(endMinutes / 60)
-    ).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
-
-    const endTime = bookingResult?.end_time ?? calculatedEndTime;
+    const endTime = bookingResult?.end_time
+      ? formatTime(bookingResult.end_time)
+      : calculatedEndTime;
 
     // Записываем создание бронирования в общий журнал
     const { error: logError } = await supabaseAdmin
@@ -434,7 +507,8 @@ export async function POST(request: NextRequest) {
         details: {
           source: "max",
           platform: "max",
-          duration_hours: parsedDuration,
+          duration_hours: actualDuration,
+          until_end_of_day: untilEndOfDay,
         },
       });
 
@@ -448,6 +522,8 @@ export async function POST(request: NextRequest) {
     // Формируем данные помещения и пользователя
     const unitName =
       unit.unit_type === "flat" ? "Квартира" : "Апартаменты";
+
+    const unitLabel = `${unitName} №${unit.unit_number}${unit.unit_letter || ""}`;
 
     const firstName = user.first_name || "Не указано";
     const lastName = user.last_name || "";
@@ -463,12 +539,15 @@ export async function POST(request: NextRequest) {
         `${firstName} ${lastName}`.trim()
       )}`,
       `🔹 MAX: ${escapeHtml(username)}`,
-      `🏠 Помещение: ${unitName} №${unit.unit_number}`,
+      `🏠 Помещение: ${escapeHtml(unitLabel)}`,
       `🌿 Беседка №${parsedGazeboNumber}`,
       `📆 Дата: ${date}`,
       `🕒 Время: ${time}–${endTime}`,
-      `⏱ Продолжительность: ${parsedDuration} ч.`,
-    ].join("\n");
+      `⏱ Продолжительность: ${actualDuration} ч.`,
+      untilEndOfDay ? "🌙 Режим: До конца дня" : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     // Уведомления отправляются независимо от создания брони
     await Promise.allSettled([

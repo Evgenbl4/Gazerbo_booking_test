@@ -14,8 +14,8 @@ declare global {
     };
     WebApp?: {
       initData: string;
-      ready: () => void;
-      expand: () => void;
+      ready?: () => void;
+      expand?: () => void;
     };
   }
 }
@@ -23,6 +23,8 @@ declare global {
 const days = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 
 const TELEGRAM_GROUP_LINK = "https://t.me/+svKZMIrp_XxhZmRi";
+
+const LETTERED_APARTMENTS = [10, 14, 22, 39, 43];
 
 type Platform = "telegram" | "max";
 
@@ -34,6 +36,7 @@ type Booking = {
   gazebo_number: number;
   unit_type?: "flat" | "apartment" | null;
   unit_number?: number | null;
+  unit_letter?: string | null;
   status?: string;
 };
 
@@ -68,6 +71,7 @@ type Membership = {
   unitId?: number;
   unitType: "flat" | "apartment";
   unitNumber: number;
+  unitLetter?: string;
 };
 
 type CancelSource = "list" | "calendar";
@@ -165,10 +169,28 @@ function getBookingLabel(booking: Booking) {
     booking.unit_number !== null &&
     booking.unit_number !== undefined
   ) {
-    return `Ап. ${booking.unit_number}`;
+    return `Ап. ${booking.unit_number}${booking.unit_letter || ""}`;
   }
 
   return "Занято";
+}
+
+function normalizeMembership(raw: any): Membership | null {
+  if (!raw) return null;
+
+  return {
+    id: Number(raw.id),
+    status: raw.status,
+    unitId:
+      raw.unitId !== undefined
+        ? Number(raw.unitId)
+        : raw.unit_id !== undefined
+          ? Number(raw.unit_id)
+          : undefined,
+    unitType: raw.unitType ?? raw.unit_type,
+    unitNumber: Number(raw.unitNumber ?? raw.unit_number),
+    unitLetter: raw.unitLetter ?? raw.unit_letter ?? "",
+  };
 }
 
 export default function Home() {
@@ -178,7 +200,9 @@ export default function Home() {
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [selectedStart, setSelectedStart] = useState<number | null>(null);
   const [selectedGazebo, setSelectedGazebo] = useState<number | null>(null);
-  const [duration, setDuration] = useState(1);
+
+  const [duration, setDuration] = useState(2);
+  const [untilEndOfDay, setUntilEndOfDay] = useState(false);
 
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [blocks, setBlocks] = useState<GazeboBlock[]>([]);
@@ -223,6 +247,13 @@ export default function Home() {
 
   const apiPrefix = isMax ? "/api/max" : "/api";
 
+  const effectiveDuration =
+    selectedStart === null
+      ? duration
+      : untilEndOfDay
+        ? 23 - selectedStart
+        : duration;
+
   // Обновление календаря без использования кэша.
   const refreshBookings = useCallback(async () => {
     const requestId = ++bookingsRequestId.current;
@@ -244,7 +275,6 @@ export default function Home() {
       throw new Error(result.error || "Не удалось загрузить бронирования");
     }
 
-    // Не позволяем более старому запросу перезаписать новые данные.
     if (requestId !== bookingsRequestId.current) {
       return;
     }
@@ -582,7 +612,7 @@ export default function Home() {
         );
       }
 
-      const nextMembership = result.membership ?? null;
+      const nextMembership = normalizeMembership(result.membership ?? null);
 
       setMembership(nextMembership);
 
@@ -647,6 +677,7 @@ export default function Home() {
     membership?.status,
     membership?.unitNumber,
     membership?.unitType,
+    membership?.unitLetter,
     groupAccessDenied,
     refreshAccessInfo,
   ]);
@@ -662,16 +693,36 @@ export default function Home() {
       return;
     }
 
-    const number = Number(unitNumber);
-    const maxNumber = unitType === "flat" ? 136 : 56;
+    let number: number;
+    let letter = "";
 
-    if (
-      !Number.isInteger(number) ||
-      number < 1 ||
-      number > maxNumber
-    ) {
-      setMessage(`Выберите номер от 1 до ${maxNumber}.`);
+    if (unitType === "apartment" && unitNumber.endsWith("А")) {
+      number = Number(unitNumber.slice(0, -1));
+      letter = "А";
+    } else {
+      number = Number(unitNumber);
+    }
+
+    if (!Number.isInteger(number) || number < 1) {
+      setMessage("Выберите корректный номер помещения.");
       return;
+    }
+
+    if (unitType === "flat" && number > 136) {
+      setMessage("Номер квартиры должен быть от 1 до 136.");
+      return;
+    }
+
+    if (unitType === "apartment") {
+      if (letter === "А" && !LETTERED_APARTMENTS.includes(number)) {
+        setMessage("Такого апартамента с литерой А нет.");
+        return;
+      }
+
+      if (letter === "" && (number < 1 || number > 56)) {
+        setMessage("Обычный номер апартамента должен быть от 1 до 56.");
+        return;
+      }
     }
 
     setMembershipLoading(true);
@@ -687,6 +738,7 @@ export default function Home() {
           initData,
           unitType,
           unitNumber: number,
+          unitLetter: letter,
         }),
       });
 
@@ -730,7 +782,8 @@ export default function Home() {
 
     return (
       booking.unit_type === membership.unitType &&
-      booking.unit_number === membership.unitNumber
+      booking.unit_number === membership.unitNumber &&
+      (booking.unit_letter || "") === (membership.unitLetter || "")
     );
   }
 
@@ -765,6 +818,8 @@ export default function Home() {
     setCancelSource(source);
     setSelectedStart(null);
     setSelectedGazebo(null);
+    setUntilEndOfDay(false);
+    setDuration(2);
     setMessage("");
   }
 
@@ -792,6 +847,8 @@ export default function Home() {
     setBookingToCancel(null);
     setSelectedStart(null);
     setSelectedGazebo(null);
+    setUntilEndOfDay(false);
+    setDuration(2);
   }
 
   // Выполнение отмены после подтверждения пользователем.
@@ -805,7 +862,6 @@ export default function Home() {
       return;
     }
 
-    // Дополнительная защита от повторной отмены.
     const currentBooking = bookings.find(
       (item) => item.id === booking.id
     );
@@ -842,13 +898,10 @@ export default function Home() {
         );
       }
 
-      // Сразу скрываем бронь и код доступа.
       removeBookingFromInterface(booking.id);
 
-      setDuration(1);
       setMessage("Бронирование успешно отменено.");
 
-      // Дополнительно сверяем данные с сервером.
       await Promise.allSettled([
         refreshBookings(),
         refreshAccessInfo(),
@@ -862,7 +915,6 @@ export default function Home() {
           : "Не удалось отменить бронирование."
       );
 
-      // Если запрос завершился ошибкой, обновляем состояние с сервера.
       await Promise.allSettled([
         refreshBookings(),
         refreshAccessInfo(),
@@ -981,8 +1033,24 @@ export default function Home() {
       return;
     }
 
-    if (!isSelectedGazeboAvailable(duration)) {
-      setMessage("Это время занято или беседка закрыта. Выберите другое.");
+    const bookingDuration = untilEndOfDay
+      ? 23 - selectedStart
+      : duration;
+
+    if (bookingDuration < 2) {
+      setMessage("Минимальная продолжительность бронирования — 2 часа.");
+      return;
+    }
+
+    if (!untilEndOfDay && (bookingDuration < 2 || bookingDuration > 6)) {
+      setMessage("Обычное бронирование возможно от 2 до 6 часов.");
+      return;
+    }
+
+    if (!isSelectedGazeboAvailable(bookingDuration)) {
+      setMessage(
+        "Выбранный интервал занят или беседка закрыта. Выберите другое время."
+      );
       return;
     }
 
@@ -1007,15 +1075,17 @@ export default function Home() {
             unitId: membership?.unitId,
             date: selectedDate,
             time: `${String(selectedStart).padStart(2, "0")}:00`,
-            duration,
+            duration: bookingDuration,
             gazeboNumber: selectedGazebo,
+            untilEndOfDay,
           }
         : {
             initData,
             bookingDate: selectedDate,
             startTime: `${String(selectedStart).padStart(2, "0")}:00`,
-            durationHours: duration,
+            durationHours: bookingDuration,
             gazeboNumber: selectedGazebo,
+            untilEndOfDay,
           };
 
       const response = await fetch(bookingUrl, {
@@ -1045,9 +1115,9 @@ export default function Home() {
 
       setSelectedStart(null);
       setSelectedGazebo(null);
-      setDuration(1);
+      setDuration(2);
+      setUntilEndOfDay(false);
 
-      // Сразу обновляем календарь и код доступа.
       await Promise.allSettled([
         refreshBookings(),
         refreshAccessInfo(),
@@ -1077,7 +1147,33 @@ export default function Home() {
   const unitName =
     membership?.unitType === "flat" ? "квартире" : "апартаменте";
 
+  const apartmentOptions = [
+    ...Array.from({ length: 56 }, (_, index) => ({
+      value: String(index + 1),
+      label: String(index + 1),
+    })),
+    ...LETTERED_APARTMENTS.map((number) => ({
+      value: `${number}А`,
+      label: `${number}А`,
+    })),
+  ];
+
   const maxNumber = unitType === "flat" ? 136 : 56;
+
+  const maxNormalDuration =
+    selectedStart === null
+      ? 6
+      : Math.min(6, 23 - selectedStart);
+
+  const canBookUntilEndOfDay =
+    selectedStart !== null && 23 - selectedStart >= 2;
+
+  const displayedEndTime =
+    selectedStart === null
+      ? ""
+      : untilEndOfDay
+        ? "23:00"
+        : `${String(selectedStart + duration).padStart(2, "0")}:00`;
 
   return (
     <main className="min-h-screen bg-slate-100 px-3 py-6">
@@ -1250,14 +1346,20 @@ export default function Home() {
                     >
                       <option value="">Выберите номер</option>
 
-                      {Array.from(
-                        { length: maxNumber },
-                        (_, index) => index + 1
-                      ).map((number) => (
-                        <option key={number} value={String(number)}>
-                          {number}
-                        </option>
-                      ))}
+                      {unitType === "flat"
+                        ? Array.from(
+                            { length: 136 },
+                            (_, index) => index + 1
+                          ).map((number) => (
+                            <option key={number} value={String(number)}>
+                              {number}
+                            </option>
+                          ))
+                        : apartmentOptions.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
                     </select>
 
                     <button
@@ -1313,6 +1415,7 @@ export default function Home() {
                       <p className="font-bold text-green-950">
                         🏠 Вы закреплены за {unitName} №
                         {membership.unitNumber}
+                        {membership.unitLetter || ""}
                       </p>
                     </div>
 
@@ -1470,6 +1573,8 @@ export default function Home() {
                               setSelectedDate(key);
                               setSelectedStart(null);
                               setSelectedGazebo(null);
+                              setDuration(2);
+                              setUntilEndOfDay(false);
                               setBookingToCancel(null);
                               setMessage("");
                             }}
@@ -1569,6 +1674,8 @@ export default function Home() {
                                       bookingToCancel?.id === booking?.id &&
                                       cancelSource === "calendar";
 
+                                    const canSelectHour = hour <= 21;
+
                                     return (
                                       <div key={gazeboNumber}>
                                         <button
@@ -1576,7 +1683,8 @@ export default function Home() {
                                           disabled={
                                             (!available && !myBooking) ||
                                             isCancelling ||
-                                            cancellingBookingId !== null
+                                            cancellingBookingId !== null ||
+                                            (!myBooking && !canSelectHour)
                                           }
                                           onClick={() => {
                                             if (booking && myBooking) {
@@ -1591,14 +1699,15 @@ export default function Home() {
                                               return;
                                             }
 
-                                            if (!available) {
+                                            if (!available || !canSelectHour) {
                                               return;
                                             }
 
                                             setBookingToCancel(null);
                                             setSelectedStart(hour);
                                             setSelectedGazebo(gazeboNumber);
-                                            setDuration(1);
+                                            setDuration(2);
+                                            setUntilEndOfDay(false);
                                             setMessage("");
                                           }}
                                           className={`min-h-16 w-full rounded-lg border px-2 py-3 text-center text-sm font-semibold ${
@@ -1610,9 +1719,11 @@ export default function Home() {
                                                   ? isAwaitingCancel
                                                     ? "border-red-600 bg-red-200 text-red-950 ring-2 ring-red-500"
                                                     : "border-red-300 bg-red-50 text-red-900"
-                                                  : active
-                                                    ? "border-green-800 bg-green-800 text-white"
-                                                    : "border-green-300 bg-green-50 text-green-950"
+                                                  : !canSelectHour
+                                                    ? "cursor-not-allowed border-slate-300 bg-slate-200 text-slate-500"
+                                                    : active
+                                                      ? "border-green-800 bg-green-800 text-white"
+                                                      : "border-green-300 bg-green-50 text-green-950"
                                           }`}
                                         >
                                           <span className="block">
@@ -1630,9 +1741,11 @@ export default function Home() {
                                                       ? "Подтвердите отмену ниже"
                                                       : "Моя бронь — нажмите для отмены"
                                                     : getBookingLabel(booking)
-                                                  : active
-                                                    ? "Выбрана"
-                                                    : "Свободна"}
+                                                  : !canSelectHour
+                                                    ? "Недоступно"
+                                                    : active
+                                                      ? "Выбрана"
+                                                      : "Свободна"}
                                           </span>
 
                                           {isBlocked && block?.reason && (
@@ -1701,12 +1814,20 @@ export default function Home() {
                             Выбрана беседка №{selectedGazebo}
                           </p>
 
+                          <p className="mt-2 text-sm text-slate-700">
+                            Выберите обычную продолжительность от 2 до 6 часов
+                            или забронируйте до конца дня.
+                          </p>
+
                           <div className="mt-3 grid grid-cols-3 gap-2">
                             {Array.from(
                               {
-                                length: Math.min(6, 23 - selectedStart),
+                                length: Math.max(
+                                  0,
+                                  maxNormalDuration - 1
+                                ),
                               },
-                              (_, index) => index + 1
+                              (_, index) => index + 2
                             ).map((hours) => {
                               const available =
                                 isSelectedGazeboAvailable(hours);
@@ -1718,12 +1839,13 @@ export default function Home() {
                                   disabled={!available}
                                   onClick={() => {
                                     setDuration(hours);
+                                    setUntilEndOfDay(false);
                                     setMessage("");
                                   }}
                                   className={`rounded-xl border py-3 font-semibold ${
                                     !available
                                       ? "cursor-not-allowed border-slate-300 bg-slate-200 text-slate-600"
-                                      : duration === hours
+                                      : !untilEndOfDay && duration === hours
                                         ? "border-green-800 bg-green-800 text-white"
                                         : "border-slate-300 bg-white text-slate-900"
                                   }`}
@@ -1734,6 +1856,43 @@ export default function Home() {
                             })}
                           </div>
 
+                          <button
+                            type="button"
+                            disabled={
+                              !canBookUntilEndOfDay ||
+                              !isSelectedGazeboAvailable(
+                                selectedStart === null
+                                  ? 0
+                                  : 23 - selectedStart
+                              )
+                            }
+                            onClick={() => {
+                              setUntilEndOfDay(true);
+                              setMessage("");
+                            }}
+                            className={`mt-3 w-full rounded-xl border py-3 font-bold ${
+                              !canBookUntilEndOfDay ||
+                              !isSelectedGazeboAvailable(
+                                selectedStart === null
+                                  ? 0
+                                  : 23 - selectedStart
+                              )
+                                ? "cursor-not-allowed border-slate-300 bg-slate-200 text-slate-500"
+                                : untilEndOfDay
+                                  ? "border-green-800 bg-green-800 text-white"
+                                  : "border-green-700 bg-white text-green-900"
+                            }`}
+                          >
+                            До конца дня — до 23:00
+                          </button>
+
+                          {untilEndOfDay && (
+                            <p className="mt-2 rounded-lg bg-green-100 p-2 text-center text-sm font-medium text-green-900">
+                              Выбрано бронирование до 23:00 (
+                              {effectiveDuration} ч.)
+                            </p>
+                          )}
+
                           <div className="mt-4 rounded-xl bg-white p-3 text-center">
                             <p className="text-sm text-slate-700">
                               Ваше время
@@ -1741,7 +1900,7 @@ export default function Home() {
 
                             <p className="mt-1 text-xl font-bold text-green-900">
                               {String(selectedStart).padStart(2, "0")}:00 —{" "}
-                              {String(selectedStart + duration).padStart(2, "0")}:00
+                              {displayedEndTime}
                             </p>
                           </div>
 
@@ -1749,7 +1908,8 @@ export default function Home() {
                             type="button"
                             onClick={confirmBooking}
                             disabled={
-                              !isSelectedGazeboAvailable(duration) ||
+                              !isSelectedGazeboAvailable(effectiveDuration) ||
+                              effectiveDuration < 2 ||
                               bookingSubmitting
                             }
                             className="mt-4 w-full rounded-xl bg-green-800 py-4 font-bold text-white disabled:bg-slate-400"
@@ -1774,6 +1934,11 @@ export default function Home() {
 
                       <p className="mt-1 text-sm text-green-900">
                         Ежедневно с 10:00 до 23:00
+                      </p>
+
+                      <p className="mt-1 text-xs text-green-900">
+                        Обычная бронь — от 2 до 6 часов. Также можно выбрать
+                        время до конца дня.
                       </p>
                     </div>
                   </>
