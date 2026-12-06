@@ -2,7 +2,141 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/app/lib/supabase";
 import { validateMaxInitData } from "@/app/lib/max-auth";
 
+import * as tls from "node:tls";
+import * as https from "node:https";
+import { X509Certificate } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { resolve, isAbsolute } from "node:path";
+
 export const runtime = "nodejs";
+
+// =====================================================
+// ЗАГРУЗКА СЕРТИФИКАТОВ ДЛЯ MAX
+// =====================================================
+
+let maxHttpsAgent: https.Agent | null = null;
+
+function getMaxHttpsAgent(): https.Agent {
+  if (maxHttpsAgent) {
+    return maxHttpsAgent;
+  }
+
+  const caSetting =
+    process.env.NODE_EXTRA_CA_CERTS ||
+    "./certs/russian_trusted_ca_bundle.crt";
+
+  const caResolved = isAbsolute(caSetting)
+    ? caSetting
+    : resolve(process.cwd(), caSetting);
+
+  if (!existsSync(caResolved)) {
+    throw new Error(
+      `CA-файл не найден: ${caResolved}`
+    );
+  }
+
+  const caBundle = readFileSync(caResolved, "utf8");
+
+  if (!caBundle.includes("-----BEGIN CERTIFICATE-----")) {
+    throw new Error(
+      `Файл CA не содержит PEM-сертификатов: ${caResolved}`
+    );
+  }
+
+  const certificates = (
+    caBundle.match(/-----BEGIN CERTIFICATE-----/g) || []
+  ).length;
+
+  if (certificates === 0) {
+    throw new Error("В CA-файле не найдено сертификатов.");
+  }
+
+  console.log("[MAX HTTPS] Загружен файл сертификатов:", {
+    path: caResolved,
+    size: statSync(caResolved).size,
+    certificates,
+  });
+
+  // Сохраняем стандартные доверенные сертификаты Node.js
+  // и добавляем сертификаты из нашего файла.
+  maxHttpsAgent = new https.Agent({
+    keepAlive: true,
+    ca: [
+      ...tls.rootCertificates,
+      caBundle,
+    ],
+    rejectUnauthorized: true,
+  });
+
+  return maxHttpsAgent;
+}
+
+// =====================================================
+// ДИАГНОСТИКА TLS ПРИ ЗАПУСКЕ NODE.JS
+// =====================================================
+
+function logMaxTlsDiagnostics() {
+  const caSetting = process.env.NODE_EXTRA_CA_CERTS || "";
+
+  const caResolved = caSetting
+    ? isAbsolute(caSetting)
+      ? caSetting
+      : resolve(process.cwd(), caSetting)
+    : resolve(
+        process.cwd(),
+        "./certs/russian_trusted_ca_bundle.crt"
+      );
+
+  const caExists = existsSync(caResolved);
+
+  let caSize: number | null = null;
+  let caSubjects: string[] = [];
+  let caError: string | null = null;
+
+  if (caExists) {
+    try {
+      caSize = statSync(caResolved).size;
+
+      const caBundle = readFileSync(caResolved, "utf8");
+
+      const certificates =
+        caBundle.match(
+          /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g
+        ) || [];
+
+      caSubjects = certificates.map((cert) => {
+        try {
+          return new X509Certificate(cert).subject;
+        } catch {
+          return "Не удалось прочитать сертификат";
+        }
+      });
+    } catch (error) {
+      caError =
+        error instanceof Error
+          ? error.message
+          : String(error);
+    }
+  }
+
+  console.log("[MAX TLS STARTUP DIAGNOSTIC]", {
+    nodeVersion: process.version,
+    workingDirectory: process.cwd(),
+    extraCaConfigured: Boolean(caSetting),
+    extraCaPath: caResolved,
+    caFileExists: caExists,
+    caFileSizeBytes: caSize,
+    caCertificatesCount: caSubjects.length,
+    caCertificateSubjects: caSubjects,
+    caError,
+  });
+}
+
+logMaxTlsDiagnostics();
+
+// =====================================================
+// ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+// =====================================================
 
 function escapeHtml(value: string) {
   return value
@@ -10,6 +144,14 @@ function escapeHtml(value: string) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
+
+function formatTime(value: string): string {
+  return value.slice(0, 5);
+}
+
+// =====================================================
+// TELEGRAM
+// =====================================================
 
 async function sendTelegramMessage(
   chatId: string | number,
@@ -41,22 +183,33 @@ async function sendTelegramMessage(
     const result = await response.json();
 
     if (!response.ok || !result.ok) {
-      console.error("Не удалось отправить сообщение Telegram:", result);
+      console.error(
+        "Не удалось отправить сообщение Telegram:",
+        result
+      );
       return false;
     }
 
     return true;
   } catch (error) {
-    console.error("Ошибка отправки сообщения Telegram:", error);
+    console.error(
+      "Ошибка отправки сообщения Telegram:",
+      error
+    );
     return false;
   }
 }
 
+// =====================================================
+// ПОЛУЧЕНИЕ TELEGRAM ID АДМИНИСТРАТОРОВ
+// =====================================================
+
 async function getAllAdminTelegramIds(): Promise<string[]> {
   try {
-    const { data: admins, error: adminsError } = await supabaseAdmin
-      .from("admins")
-      .select("telegram_user_id");
+    const { data: admins, error: adminsError } =
+      await supabaseAdmin
+        .from("admins")
+        .select("telegram_user_id");
 
     if (adminsError) {
       console.error(
@@ -70,7 +223,10 @@ async function getAllAdminTelegramIds(): Promise<string[]> {
       ...new Set(
         (admins ?? [])
           .map((admin) => admin.telegram_user_id)
-          .filter((id): id is number => typeof id === "number")
+          .filter(
+            (id): id is number =>
+              typeof id === "number"
+          )
       ),
     ];
 
@@ -100,16 +256,26 @@ async function getAllAdminTelegramIds(): Promise<string[]> {
       ),
     ];
   } catch (error) {
-    console.error("Ошибка получения администраторов:", error);
+    console.error(
+      "Ошибка получения администраторов:",
+      error
+    );
     return [];
   }
 }
 
+// =====================================================
+// УВЕДОМЛЕНИЯ АДМИНИСТРАТОРОВ
+// =====================================================
+
 async function sendAdminNotifications(message: string) {
-  const adminTelegramIds = await getAllAdminTelegramIds();
+  const adminTelegramIds =
+    await getAllAdminTelegramIds();
 
   if (adminTelegramIds.length === 0) {
-    console.error("Не найдены Telegram ID администраторов");
+    console.error(
+      "Не найдены Telegram ID администраторов"
+    );
     return;
   }
 
@@ -131,6 +297,10 @@ async function sendAdminNotifications(message: string) {
   });
 }
 
+// =====================================================
+// ОТПРАВКА СООБЩЕНИЯ MAX ЧЕРЕЗ HTTPS
+// =====================================================
+
 async function sendMaxMessage(
   maxUserId: string,
   message: string
@@ -143,36 +313,130 @@ async function sendMaxMessage(
   }
 
   try {
-    const response = await fetch(
-      `https://platform-api2.max.ru/messages?user_id=${encodeURIComponent(maxUserId)}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: botToken,
-          "Content-Type": "application/json",
+    const agent = getMaxHttpsAgent();
+
+    const requestBody = JSON.stringify({
+      text: message,
+    });
+
+    const responseData = await new Promise<{
+      statusCode: number;
+      body: string;
+    }>((resolvePromise, rejectPromise) => {
+      const request = https.request(
+        {
+          hostname: "platform-api2.max.ru",
+          path: `/messages?user_id=${encodeURIComponent(maxUserId)}`,
+          method: "POST",
+          agent,
+          headers: {
+            Authorization: botToken,
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(
+              requestBody
+            ),
+          },
+          timeout: 20000,
         },
-        body: JSON.stringify({
-          text: message,
-        }),
-      }
-    );
+        (response) => {
+          let responseBody = "";
 
-    const result = await response.json().catch(() => null);
+          response.setEncoding("utf8");
 
-    if (!response.ok) {
-      console.error("Не удалось отправить сообщение MAX:", {
-        status: response.status,
-        result,
+          response.on("data", (chunk: string) => {
+            responseBody += chunk;
+          });
+
+          response.on("end", () => {
+            resolvePromise({
+              statusCode: response.statusCode || 0,
+              body: responseBody,
+            });
+          });
+
+          response.on("error", rejectPromise);
+        }
+      );
+
+      request.on("timeout", () => {
+        request.destroy(
+          new Error("Истекло время ожидания ответа MAX API")
+        );
       });
+
+      request.on("error", rejectPromise);
+
+      request.write(requestBody);
+      request.end();
+    });
+
+    let result: unknown = null;
+
+    try {
+      result = responseData.body
+        ? JSON.parse(responseData.body)
+        : null;
+    } catch {
+      result = responseData.body;
+    }
+
+    if (
+      responseData.statusCode < 200 ||
+      responseData.statusCode >= 300
+    ) {
+      console.error(
+        "Не удалось отправить сообщение MAX:",
+        {
+          status: responseData.statusCode,
+          result,
+        }
+      );
+
       return false;
     }
 
+    console.log(
+      "[MAX HTTPS] Сообщение успешно отправлено:",
+      {
+        maxUserId,
+        status: responseData.statusCode,
+      }
+    );
+
     return true;
   } catch (error) {
-    console.error("Ошибка отправки сообщения MAX:", error);
+    const cause =
+      error instanceof Error
+        ? (error as Error & { cause?: unknown }).cause
+        : undefined;
+
+    console.error("Ошибка отправки сообщения MAX:", {
+      error:
+        error instanceof Error
+          ? {
+              name: error.name,
+              message: error.message,
+              code: (error as NodeJS.ErrnoException).code,
+            }
+          : error,
+
+      cause:
+        cause instanceof Error
+          ? {
+              name: cause.name,
+              message: cause.message,
+              code: (cause as NodeJS.ErrnoException).code,
+            }
+          : cause,
+    });
+
     return false;
   }
 }
+
+// =====================================================
+// ОТПРАВКА ИНФОРМАЦИИ О ДОСТУПЕ ЖИЛЬЦУ MAX
+// =====================================================
 
 async function sendAccessInformation(
   maxUserId: string,
@@ -182,14 +446,18 @@ async function sendAccessInformation(
   gazeboNumber: number
 ) {
   try {
-    const { data: settings, error } = await supabaseAdmin
-      .from("gazebo_access_settings")
-      .select("access_code, instruction")
-      .eq("id", 1)
-      .single();
+    const { data: settings, error } =
+      await supabaseAdmin
+        .from("gazebo_access_settings")
+        .select("access_code, instruction")
+        .eq("id", 1)
+        .single();
 
     if (error || !settings) {
-      console.error("Не удалось загрузить настройки доступа:", error);
+      console.error(
+        "Не удалось загрузить настройки доступа:",
+        error
+      );
       return;
     }
 
@@ -200,13 +468,20 @@ async function sendAccessInformation(
       return;
     }
 
-    const [year, month, day] = bookingDate.split("-");
-    const formattedDate = `${day}.${month}.${year.slice(-2)}`;
+    const [year, month, day] =
+      bookingDate.split("-");
 
-    const formattedStartTime = startTime.replace(":", ".");
-    const formattedEndTime = endTime.replace(":", ".");
+    const formattedDate =
+      `${day}.${month}.${year.slice(-2)}`;
 
-    const instruction = settings.instruction?.trim();
+    const formattedStartTime =
+      startTime.replace(":", ".");
+
+    const formattedEndTime =
+      endTime.replace(":", ".");
+
+    const instruction =
+      settings.instruction?.trim();
 
     const message = [
       "✅ ВАШЕ БРОНИРОВАНИЕ ПОДТВЕРЖДЕНО!",
@@ -236,9 +511,9 @@ async function sendAccessInformation(
   }
 }
 
-function formatTime(value: string): string {
-  return value.slice(0, 5);
-}
+// =====================================================
+// СОЗДАНИЕ БРОНИРОВАНИЯ MAX
+// =====================================================
 
 export async function POST(request: NextRequest) {
   try {
@@ -297,9 +572,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const [startHour, startMinute] = time.split(":").map(Number);
+    const [startHour, startMinute] =
+      time.split(":").map(Number);
 
-    const allowedStartHours = [10, 12, 14, 16, 18, 20];
+    const allowedStartHours = [
+      10, 12, 14, 16, 18, 20,
+    ];
 
     if (
       !Number.isInteger(startHour) ||
@@ -327,7 +605,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: "До конца дня должно оставаться не менее 2 часов.",
+            error:
+              "До конца дня должно оставаться не менее 2 часов.",
           },
           { status: 400 }
         );
@@ -350,7 +629,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: "Длительность должна составлять 2, 4 или 6 часов.",
+            error:
+              "Длительность должна составлять 2, 4 или 6 часов.",
           },
           { status: 400 }
         );
@@ -364,32 +644,41 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: "Бронь должна завершаться не позже 23:00.",
+            error:
+              "Бронь должна завершаться не позже 23:00.",
           },
           { status: 400 }
         );
       }
 
-      calculatedEndTime = `${String(endHour).padStart(2, "0")}:00`;
+      calculatedEndTime =
+        `${String(endHour).padStart(2, "0")}:00`;
     }
 
     // Проверяем подлинность данных MAX
     const maxUser = validateMaxInitData(initData);
 
     // Находим пользователя MAX в базе
-    const { data: user, error: userError } = await supabaseAdmin
-      .from("max_users")
-      .select("id, max_id, username, first_name, last_name")
-      .eq("max_id", String(maxUser.id))
-      .maybeSingle();
+    const { data: user, error: userError } =
+      await supabaseAdmin
+        .from("max_users")
+        .select(
+          "id, max_id, username, first_name, last_name"
+        )
+        .eq("max_id", String(maxUser.id))
+        .maybeSingle();
 
     if (userError) {
-      console.error("Ошибка поиска пользователя MAX:", userError);
+      console.error(
+        "Ошибка поиска пользователя MAX:",
+        userError
+      );
 
       return NextResponse.json(
         {
           success: false,
-          error: "Не удалось получить данные пользователя MAX.",
+          error:
+            "Не удалось получить данные пользователя MAX.",
         },
         { status: 500 }
       );
@@ -417,12 +706,16 @@ export async function POST(request: NextRequest) {
         .maybeSingle();
 
     if (membershipError) {
-      console.error("Ошибка проверки привязки MAX:", membershipError);
+      console.error(
+        "Ошибка проверки привязки MAX:",
+        membershipError
+      );
 
       return NextResponse.json(
         {
           success: false,
-          error: "Не удалось проверить привязку к помещению.",
+          error:
+            "Не удалось проверить привязку к помещению.",
         },
         { status: 500 }
       );
@@ -440,14 +733,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Получаем информацию о помещении
-    const { data: unit, error: unitError } = await supabaseAdmin
-      .from("units")
-      .select("unit_type, unit_number, unit_letter")
-      .eq("id", parsedUnitId)
-      .single();
+    const { data: unit, error: unitError } =
+      await supabaseAdmin
+        .from("units")
+        .select("unit_type, unit_number, unit_letter")
+        .eq("id", parsedUnitId)
+        .single();
 
     if (unitError || !unit) {
-      console.error("Ошибка получения помещения:", unitError);
+      console.error(
+        "Ошибка получения помещения:",
+        unitError
+      );
 
       return NextResponse.json(
         {
@@ -459,21 +756,25 @@ export async function POST(request: NextRequest) {
     }
 
     // Создаём бронирование через SQL-функцию
-    const { data, error: bookingError } = await supabaseAdmin.rpc(
-      "create_gazebo_booking_max_v2",
-      {
-        p_max_user_id: user.id,
-        p_unit_id: parsedUnitId,
-        p_booking_date: date,
-        p_start_time: time,
-        p_duration_hours: actualDuration,
-        p_gazebo_number: parsedGazeboNumber,
-        p_until_end_of_day: untilEndOfDay,
-      }
-    );
+    const { data, error: bookingError } =
+      await supabaseAdmin.rpc(
+        "create_gazebo_booking_max_v2",
+        {
+          p_max_user_id: user.id,
+          p_unit_id: parsedUnitId,
+          p_booking_date: date,
+          p_start_time: time,
+          p_duration_hours: actualDuration,
+          p_gazebo_number: parsedGazeboNumber,
+          p_until_end_of_day: untilEndOfDay,
+        }
+      );
 
     if (bookingError) {
-      console.error("Ошибка создания MAX-бронирования:", bookingError);
+      console.error(
+        "Ошибка создания MAX-бронирования:",
+        bookingError
+      );
 
       return NextResponse.json(
         {
@@ -488,7 +789,9 @@ export async function POST(request: NextRequest) {
 
     // Обрабатываем результат SQL-функции
     const bookingResult =
-      typeof data === "string" ? JSON.parse(data) : data;
+      typeof data === "string"
+        ? JSON.parse(data)
+        : data;
 
     const endTime = bookingResult?.end_time
       ? formatTime(bookingResult.end_time)
@@ -524,12 +827,16 @@ export async function POST(request: NextRequest) {
 
     // Формируем данные помещения и пользователя
     const unitName =
-      unit.unit_type === "flat" ? "Квартира" : "Апартаменты";
+      unit.unit_type === "flat"
+        ? "Квартира"
+        : "Апартаменты";
 
-    const unitLabel = `${unitName} №${unit.unit_number}${unit.unit_letter || ""}`;
+    const unitLabel =
+      `${unitName} №${unit.unit_number}${unit.unit_letter || ""}`;
 
     const firstName = user.first_name || "Не указано";
     const lastName = user.last_name || "";
+
     const username = user.username
       ? `@${user.username}`
       : "не указан";
@@ -547,7 +854,9 @@ export async function POST(request: NextRequest) {
       `📆 Дата: ${date}`,
       `🕒 Время: ${time}–${endTime}`,
       `⏱ Продолжительность: ${actualDuration} ч.`,
-      untilEndOfDay ? "🌙 Режим: До конца дня" : "",
+      untilEndOfDay
+        ? "🌙 Режим: До конца дня"
+        : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -569,15 +878,18 @@ export async function POST(request: NextRequest) {
       result: data,
     });
   } catch (error) {
-    console.error("Ошибка POST /api/max/bookings:", error);
+    console.error(
+      "Ошибка POST /api/max/bookings:",
+      error
+    );
 
     return NextResponse.json(
       {
         success: false,
-        error: "Не удалось проверить запрос на бронирование MAX.",
+        error:
+          "Не удалось проверить запрос на бронирование MAX.",
       },
       { status: 401 }
     );
   }
 }
-
