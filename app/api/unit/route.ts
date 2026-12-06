@@ -3,6 +3,11 @@ import { validate, parse } from "@tma.js/init-data-node";
 import { supabaseAdmin } from "@/app/lib/supabase";
 import { checkTelegramGroupMembership } from "@/app/lib/telegram-group";
 
+import * as tls from "node:tls";
+import * as https from "node:https";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { resolve, isAbsolute } from "node:path";
+
 export const runtime = "nodejs";
 
 const NOTIFICATION_ADMIN_ID = "104613886";
@@ -10,12 +15,74 @@ const NOTIFICATION_ADMIN_ID = "104613886";
 const LETTERED_APARTMENTS = [10, 14, 22, 39, 43];
 const APARTMENT_LETTER = "А";
 
+// =====================================================
+// HTTPS AGENT ДЛЯ MAX С ДОПОЛНИТЕЛЬНЫМИ СЕРТИФИКАТАМИ
+// =====================================================
+
+let maxHttpsAgent: https.Agent | null = null;
+
+function getMaxHttpsAgent(): https.Agent {
+  if (maxHttpsAgent) {
+    return maxHttpsAgent;
+  }
+
+  const caSetting =
+    process.env.NODE_EXTRA_CA_CERTS ||
+    "./certs/russian_trusted_ca_bundle.crt";
+
+  const caResolved = isAbsolute(caSetting)
+    ? caSetting
+    : resolve(process.cwd(), caSetting);
+
+  if (!existsSync(caResolved)) {
+    throw new Error(`CA-файл не найден: ${caResolved}`);
+  }
+
+  const caBundle = readFileSync(caResolved, "utf8");
+
+  if (!caBundle.includes("-----BEGIN CERTIFICATE-----")) {
+    throw new Error(
+      `Файл CA не содержит PEM-сертификатов: ${caResolved}`
+    );
+  }
+
+  const certificates = (
+    caBundle.match(/-----BEGIN CERTIFICATE-----/g) || []
+  ).length;
+
+  if (certificates === 0) {
+    throw new Error("В CA-файле не найдено сертификатов.");
+  }
+
+  console.log("[MAX HTTPS] Загружен файл сертификатов:", {
+    path: caResolved,
+    size: statSync(caResolved).size,
+    certificates,
+  });
+
+  maxHttpsAgent = new https.Agent({
+    keepAlive: true,
+    ca: [...tls.rootCertificates, caBundle],
+    rejectUnauthorized: true,
+  });
+
+  return maxHttpsAgent;
+}
+
+// =====================================================
+// ЭКРАНИРОВАНИЕ HTML
+// =====================================================
+
 function escapeHtml(value: unknown): string {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
+
+// =====================================================
+// УВЕДОМЛЕНИЕ АДМИНИСТРАТОРА В TELEGRAM
+// =====================================================
 
 async function sendAdminNotification(message: string) {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -44,25 +111,32 @@ async function sendAdminNotification(message: string) {
     const result = await response.json();
 
     if (!response.ok || !result.ok) {
-      console.error("Не удалось отправить уведомление:", result);
+      console.error(
+        "[TELEGRAM ADMIN] Не удалось отправить уведомление:",
+        result
+      );
     }
   } catch (error) {
-    console.error("Ошибка отправки уведомления:", error);
+    console.error(
+      "[TELEGRAM ADMIN] Ошибка отправки уведомления:",
+      error
+    );
   }
 }
 
-// Отправка личного сообщения жильцу в Telegram.
+// =====================================================
+// ЛИЧНОЕ УВЕДОМЛЕНИЕ ЖИЛЬЦА В TELEGRAM
+// =====================================================
+
 async function sendTelegramResidentNotification(
   telegramId: string | number,
   message: string
-) {
+): Promise<boolean> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
 
   if (!botToken) {
-    console.error(
-      "Не удалось уведомить первого жильца: не настроен TELEGRAM_BOT_TOKEN"
-    );
-    return;
+    console.error("[TELEGRAM RESIDENT] Не настроен TELEGRAM_BOT_TOKEN");
+    return false;
   }
 
   try {
@@ -84,169 +158,364 @@ async function sendTelegramResidentNotification(
 
     if (!response.ok || !result.ok) {
       console.error(
-        "Не удалось отправить уведомление первому жильцу в Telegram:",
-        result
+        "[TELEGRAM RESIDENT] Ошибка отправки:",
+        {
+          telegramId: String(telegramId),
+          status: response.status,
+          result,
+        }
       );
+
+      return false;
     }
+
+    console.log("[TELEGRAM RESIDENT] Уведомление отправлено:", {
+      telegramId: String(telegramId),
+    });
+
+    return true;
   } catch (error) {
     console.error(
-      "Ошибка отправки уведомления первому жильцу в Telegram:",
+      "[TELEGRAM RESIDENT] Ошибка отправки:",
       error
     );
+
+    return false;
   }
 }
 
-// Отправка личного сообщения жильцу в MAX.
+// =====================================================
+// ЛИЧНОЕ УВЕДОМЛЕНИЕ ЖИЛЬЦА В MAX
+// HTTPS REQUEST + CA-СЕРТИФИКАТЫ
+// =====================================================
+
 async function sendMaxResidentNotification(
   maxId: string | number,
   message: string
-) {
+): Promise<boolean> {
   const botToken = process.env.MAX_BOT_TOKEN;
 
   if (!botToken) {
-    console.error(
-      "Не удалось уведомить первого жильца: не настроен MAX_BOT_TOKEN"
-    );
-    return;
+    console.error("[MAX RESIDENT] Не настроен MAX_BOT_TOKEN");
+    return false;
   }
 
   try {
-    const response = await fetch(
-      `https://platform-api2.max.ru/messages?user_id=${encodeURIComponent(
-        String(maxId)
-      )}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: botToken,
-          "Content-Type": "application/json",
+    const agent = getMaxHttpsAgent();
+
+    const requestBody = JSON.stringify({
+      text: message,
+    });
+
+    const responseData = await new Promise<{
+      statusCode: number;
+      body: string;
+    }>((resolvePromise, rejectPromise) => {
+      const request = https.request(
+        {
+          hostname: "platform-api2.max.ru",
+          path: `/messages?user_id=${encodeURIComponent(
+            String(maxId)
+          )}`,
+          method: "POST",
+          agent,
+          headers: {
+            Authorization: botToken,
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(requestBody),
+          },
+          timeout: 20000,
         },
-        body: JSON.stringify({
-          text: message,
-        }),
-      }
-    );
+        (response) => {
+          let responseBody = "";
 
-    const result = await response.json().catch(() => null);
+          response.setEncoding("utf8");
 
-    if (!response.ok) {
-      console.error(
-        "Не удалось отправить уведомление первому жильцу в MAX:",
-        result
+          response.on("data", (chunk: string) => {
+            responseBody += chunk;
+          });
+
+          response.on("end", () => {
+            resolvePromise({
+              statusCode: response.statusCode || 0,
+              body: responseBody,
+            });
+          });
+
+          response.on("error", rejectPromise);
+        }
       );
+
+      request.on("timeout", () => {
+        request.destroy(
+          new Error("Истекло время ожидания ответа MAX API")
+        );
+      });
+
+      request.on("error", rejectPromise);
+
+      request.write(requestBody);
+      request.end();
+    });
+
+    let result: unknown = null;
+
+    try {
+      result = responseData.body
+        ? JSON.parse(responseData.body)
+        : null;
+    } catch {
+      result = responseData.body;
     }
+
+    if (
+      responseData.statusCode < 200 ||
+      responseData.statusCode >= 300
+    ) {
+      console.error("[MAX RESIDENT] Сервер отклонил сообщение:", {
+        maxId: String(maxId),
+        status: responseData.statusCode,
+        result,
+      });
+
+      return false;
+    }
+
+    console.log("[MAX RESIDENT] Уведомление отправлено:", {
+      maxId: String(maxId),
+      status: responseData.statusCode,
+      result,
+    });
+
+    return true;
   } catch (error) {
-    console.error(
-      "Ошибка отправки уведомления первому жильцу в MAX:",
-      error
-    );
+    const cause =
+      error instanceof Error
+        ? (error as Error & { cause?: unknown }).cause
+        : undefined;
+
+    console.error("[MAX RESIDENT] Ошибка отправки:", {
+      maxId: String(maxId),
+      error:
+        error instanceof Error
+          ? {
+              name: error.name,
+              message: error.message,
+              code: (error as NodeJS.ErrnoException).code,
+            }
+          : error,
+      cause:
+        cause instanceof Error
+          ? {
+              name: cause.name,
+              message: cause.message,
+              code: (cause as NodeJS.ErrnoException).code,
+            }
+          : cause,
+    });
+
+    return false;
   }
 }
 
-// Уведомление первого жильца о новой заявке.
-// Определяет мессенджер по существующей активной привязке.
+// =====================================================
+// ПОИСК ПЕРВОГО АКТИВНОГО ЖИЛЬЦА
+// TELEGRAM ИЛИ MAX
+// =====================================================
+
+type ActiveResident =
+  | {
+      platform: "telegram";
+      id: string;
+    }
+  | {
+      platform: "max";
+      id: string;
+    };
+
+async function getActiveResident(
+  unitId: number
+): Promise<ActiveResident | null> {
+  // Сначала проверяем Telegram.
+  const {
+    data: telegramMembership,
+    error: telegramError,
+  } = await supabaseAdmin
+    .from("unit_members")
+    .select("telegram_user_id")
+    .eq("unit_id", unitId)
+    .eq("status", "active")
+    .limit(1)
+    .maybeSingle();
+
+  if (telegramError) {
+    console.error(
+      "[UNIT NOTIFICATION] Ошибка поиска активного Telegram-жильца:",
+      telegramError
+    );
+  }
+
+  if (telegramMembership?.telegram_user_id) {
+    const {
+      data: telegramUser,
+      error: telegramUserError,
+    } = await supabaseAdmin
+      .from("telegram_users")
+      .select("telegram_id")
+      .eq("id", telegramMembership.telegram_user_id)
+      .maybeSingle();
+
+    if (telegramUserError) {
+      console.error(
+        "[UNIT NOTIFICATION] Ошибка получения Telegram ID:",
+        telegramUserError
+      );
+    }
+
+    if (telegramUser?.telegram_id) {
+      return {
+        platform: "telegram",
+        id: String(telegramUser.telegram_id),
+      };
+    }
+  }
+
+  // Если активного Telegram-жильца нет, проверяем MAX.
+  const {
+    data: maxMembership,
+    error: maxError,
+  } = await supabaseAdmin
+    .from("max_unit_members")
+    .select("max_user_id")
+    .eq("unit_id", unitId)
+    .eq("status", "active")
+    .limit(1)
+    .maybeSingle();
+
+  if (maxError) {
+    console.error(
+      "[UNIT NOTIFICATION] Ошибка поиска активного MAX-жильца:",
+      maxError
+    );
+  }
+
+  if (maxMembership?.max_user_id) {
+    const {
+      data: maxUser,
+      error: maxUserError,
+    } = await supabaseAdmin
+      .from("max_users")
+      .select("max_id")
+      .eq("id", maxMembership.max_user_id)
+      .maybeSingle();
+
+    if (maxUserError) {
+      console.error(
+        "[UNIT NOTIFICATION] Ошибка получения MAX ID:",
+        maxUserError
+      );
+    }
+
+    if (maxUser?.max_id) {
+      return {
+        platform: "max",
+        id: String(maxUser.max_id),
+      };
+    }
+  }
+
+  console.error(
+    "[UNIT NOTIFICATION] Активный получатель не найден:",
+    { unitId }
+  );
+
+  return null;
+}
+
+// =====================================================
+// УНИВЕРСАЛЬНОЕ УВЕДОМЛЕНИЕ ПЕРВОГО ЖИЛЬЦА
+// =====================================================
+
 async function notifyActiveResident(
+  unitId: number,
+  message: string
+): Promise<boolean> {
+  try {
+    const resident = await getActiveResident(unitId);
+
+    if (!resident) {
+      return false;
+    }
+
+    console.log("[UNIT NOTIFICATION] Найден активный жилец:", {
+      unitId,
+      platform: resident.platform,
+      recipientId: resident.id,
+    });
+
+    if (resident.platform === "telegram") {
+      return await sendTelegramResidentNotification(
+        resident.id,
+        message
+      );
+    }
+
+    return await sendMaxResidentNotification(
+      resident.id,
+      message
+    );
+  } catch (error) {
+    console.error(
+      "[UNIT NOTIFICATION] Ошибка уведомления активного жильца:",
+      error
+    );
+
+    return false;
+  }
+}
+
+// =====================================================
+// УВЕДОМЛЕНИЕ О НОВОЙ ЗАЯВКЕ
+// =====================================================
+
+async function notifyActiveResidentAboutRequest(
   unitId: number,
   unitName: string
 ) {
-  try {
-    // Ищем первого жильца в Telegram.
-    const { data: telegramMembership, error: telegramError } =
-      await supabaseAdmin
-        .from("unit_members")
-        .select("telegram_user_id")
-        .eq("unit_id", unitId)
-        .eq("status", "active")
-        .maybeSingle();
+  const message =
+    `У вас новый запрос на привязку к помещению ${unitName}. ` +
+    "Чтобы принять или отклонить запрос, перейдите в «Мой профиль».";
 
-    if (telegramError) {
-      console.error(
-        "Ошибка поиска первого жильца в Telegram:",
-        telegramError
-      );
-    }
+  const sent = await notifyActiveResident(unitId, message);
 
-    // Ищем первого жильца в MAX.
-    const { data: maxMembership, error: maxError } =
-      await supabaseAdmin
-        .from("max_unit_members")
-        .select("max_user_id")
-        .eq("unit_id", unitId)
-        .eq("status", "active")
-        .maybeSingle();
-
-    if (maxError) {
-      console.error(
-        "Ошибка поиска первого жильца в MAX:",
-        maxError
-      );
-    }
-
-    const message =
-      `У вас новый запрос на привязку к помещению ${unitName}. ` +
-      "Чтобы принять или отклонить запрос, перейдите в «Мой профиль».";
-
-    // Первый жилец зарегистрирован в Telegram.
-    if (telegramMembership?.telegram_user_id) {
-      const { data: telegramUser, error: telegramUserError } =
-        await supabaseAdmin
-          .from("telegram_users")
-          .select("telegram_id")
-          .eq("id", telegramMembership.telegram_user_id)
-          .maybeSingle();
-
-      if (telegramUserError) {
-        console.error(
-          "Ошибка получения Telegram ID первого жильца:",
-          telegramUserError
-        );
-      }
-
-      if (telegramUser?.telegram_id) {
-        await sendTelegramResidentNotification(
-          telegramUser.telegram_id,
-          message
-        );
-        return;
-      }
-    }
-
-    // Первый жилец зарегистрирован в MAX.
-    if (maxMembership?.max_user_id) {
-      const { data: maxUser, error: maxUserError } =
-        await supabaseAdmin
-          .from("max_users")
-          .select("max_id")
-          .eq("id", maxMembership.max_user_id)
-          .maybeSingle();
-
-      if (maxUserError) {
-        console.error(
-          "Ошибка получения MAX ID первого жильца:",
-          maxUserError
-        );
-      }
-
-      if (maxUser?.max_id) {
-        await sendMaxResidentNotification(
-          maxUser.max_id,
-          message
-        );
-        return;
-      }
-    }
-
-    console.error(
-      "Не удалось определить мессенджер первого жильца для уведомления. Unit ID:",
-      unitId
-    );
-  } catch (error) {
-    console.error(
-      "Ошибка уведомления первого жильца о новой заявке:",
-      error
-    );
-  }
+  console.log("[UNIT NOTIFICATION] Результат уведомления о заявке:", {
+    unitId,
+    sent,
+  });
 }
+
+// =====================================================
+// УВЕДОМЛЕНИЕ ОБ ОТВЯЗКЕ ВТОРОГО ЖИЛЬЦА
+// =====================================================
+
+async function notifyActiveResidentAboutUnbinding(
+  unitId: number,
+  unitName: string
+) {
+  const message =
+    `Второй жилец отменил свою привязку к помещению ${unitName}.`;
+
+  const sent = await notifyActiveResident(unitId, message);
+
+  console.log("[UNIT NOTIFICATION] Результат уведомления об отвязке:", {
+    unitId,
+    sent,
+  });
+}
+
+// =====================================================
+// НАЗВАНИЕ ПОМЕЩЕНИЯ
+// =====================================================
 
 function getUnitName(
   unitType: string,
@@ -257,6 +526,10 @@ function getUnitName(
 
   return `${name} №${unitNumber}${unitLetter}`;
 }
+
+// =====================================================
+// ПОЛУЧЕНИЕ TELEGRAM-ПОЛЬЗОВАТЕЛЯ
+// =====================================================
 
 async function getTelegramUser(initData: unknown) {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -295,6 +568,10 @@ async function getTelegramUser(initData: unknown) {
   return user;
 }
 
+// =====================================================
+// ОШИБКА ДОСТУПА К ГРУППЕ
+// =====================================================
+
 function groupAccessErrorResponse(error: unknown) {
   if (
     error instanceof Error &&
@@ -313,6 +590,10 @@ function groupAccessErrorResponse(error: unknown) {
 
   return null;
 }
+
+// =====================================================
+// ЗАПИСЬ СОБЫТИЯ В ЖУРНАЛ
+// =====================================================
 
 async function writeUnitLog(params: {
   telegramUserId: number;
@@ -333,6 +614,10 @@ async function writeUnitLog(params: {
     throw error;
   }
 }
+
+// =====================================================
+// ИНФОРМАЦИЯ О TELEGRAM-ПОЛЬЗОВАТЕЛЕ
+// =====================================================
 
 function getTelegramUserInfo(user: {
   telegram_id: string;
@@ -355,7 +640,10 @@ function getTelegramUserInfo(user: {
   ].join("\n");
 }
 
-// Проверка текущей привязки.
+// =====================================================
+// GET — ПРОВЕРКА ТЕКУЩЕЙ ПРИВЯЗКИ
+// =====================================================
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -430,7 +718,10 @@ export async function GET(request: Request) {
   }
 }
 
-// Создание привязки.
+// =====================================================
+// POST — СОЗДАНИЕ ПРИВЯЗКИ
+// =====================================================
+
 export async function POST(request: Request) {
   try {
     const body = await request.json();
@@ -645,9 +936,12 @@ export async function POST(request: Request) {
       unit.unit_letter
     );
 
-    // Уведомляем первого жильца, только если создана ожидающая заявка.
+    // Уведомляем первого жильца, если создана заявка.
     if (status === "pending") {
-      await notifyActiveResident(unit.id, unitName);
+      await notifyActiveResidentAboutRequest(
+        unit.id,
+        unitName
+      );
     }
 
     const notification = [
@@ -692,7 +986,10 @@ export async function POST(request: Request) {
   }
 }
 
-// Отвязка текущего Telegram-аккаунта.
+// =====================================================
+// DELETE — ОТВЯЗКА ТЕКУЩЕГО TELEGRAM-АККАУНТА
+// =====================================================
+
 export async function DELETE(request: Request) {
   try {
     const body = await request.json();
@@ -812,15 +1109,26 @@ export async function DELETE(request: Request) {
       },
     });
 
+    const unitName = getUnitName(
+      unit.unit_type,
+      unit.unit_number,
+      unit.unit_letter
+    );
+
+    // Если отвязался второй жилец, уведомляем первого.
+    // Первый жилец может быть зарегистрирован в MAX или Telegram.
+    if (membership.status === "pending") {
+      await notifyActiveResidentAboutUnbinding(
+        membership.unit_id,
+        unitName
+      );
+    }
+
     const notification = [
       "🔓 <b>ОТВЯЗКА ПОМЕЩЕНИЯ ЧЕРЕЗ TELEGRAM</b>",
       "",
       getTelegramUserInfo(user),
-      `🏠 Помещение: ${getUnitName(
-        unit.unit_type,
-        unit.unit_number,
-        unit.unit_letter
-      )}`,
+      `🏠 Помещение: ${unitName}`,
       `📌 Предыдущий статус: ${
         membership.status === "active"
           ? "подтверждённая привязка"
