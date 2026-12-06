@@ -64,7 +64,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Получаем все бронирования вместе с помещениями
+    // Получаем бронирования вместе с данными помещений
     const { data: bookings, error: bookingsError } = await supabaseAdmin
       .from("bookings")
       .select(`
@@ -78,14 +78,19 @@ export async function POST(request: NextRequest) {
         cancelled_at,
         units!bookings_unit_id_fkey (
           unit_type,
-          unit_number
+          unit_number,
+          unit_letter
         )
       `)
       .order("booking_date", { ascending: false })
       .order("start_time", { ascending: false });
 
     if (bookingsError) {
-      console.error("Ошибка получения бронирований из Supabase:", bookingsError);
+      console.error(
+        "Ошибка получения бронирований из Supabase:",
+        bookingsError
+      );
+
       throw bookingsError;
     }
 
@@ -94,7 +99,10 @@ export async function POST(request: NextRequest) {
       bookings: bookings ?? [],
     });
   } catch (error) {
-    console.error("Ошибка загрузки бронирований администратора:", error);
+    console.error(
+      "Ошибка загрузки бронирований администратора:",
+      error
+    );
 
     return NextResponse.json(
       {

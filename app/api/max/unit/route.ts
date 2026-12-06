@@ -63,6 +63,203 @@ function getUnitName(
   return `${name} №${unitNumber}${unitLetter}`;
 }
 
+// Отправка личного сообщения жильцу в Telegram.
+async function sendTelegramResidentNotification(
+  telegramId: string | number,
+  message: string
+) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error(
+      "Не удалось уведомить первого жильца: не настроен TELEGRAM_BOT_TOKEN"
+    );
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          chat_id: telegramId,
+          text: message,
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      console.error(
+        "Не удалось отправить уведомление первому жильцу в Telegram:",
+        result
+      );
+    }
+  } catch (error) {
+    console.error(
+      "Ошибка отправки уведомления первому жильцу в Telegram:",
+      error
+    );
+  }
+}
+
+// Отправка личного сообщения жильцу в MAX.
+async function sendMaxResidentNotification(
+  maxId: string | number,
+  message: string
+) {
+  const botToken = process.env.MAX_BOT_TOKEN;
+
+  if (!botToken) {
+    console.error(
+      "Не удалось уведомить первого жильца: не настроен MAX_BOT_TOKEN"
+    );
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `https://platform-api2.max.ru/messages?user_id=${encodeURIComponent(
+        String(maxId)
+      )}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: botToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          text: message,
+        }),
+      }
+    );
+
+    const result = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      console.error(
+        "Не удалось отправить уведомление первому жильцу в MAX:",
+        result
+      );
+    }
+  } catch (error) {
+    console.error(
+      "Ошибка отправки уведомления первому жильцу в MAX:",
+      error
+    );
+  }
+}
+
+// Уведомление первого жильца о новой заявке.
+// Определяет мессенджер по существующей активной привязке.
+async function notifyActiveResident(
+  unitId: number,
+  unitName: string
+) {
+  try {
+    // Ищем первого жильца в Telegram.
+    const { data: telegramMembership, error: telegramError } =
+      await supabaseAdmin
+        .from("unit_members")
+        .select("telegram_user_id")
+        .eq("unit_id", unitId)
+        .eq("status", "active")
+        .maybeSingle();
+
+    if (telegramError) {
+      console.error(
+        "Ошибка поиска первого жильца в Telegram:",
+        telegramError
+      );
+    }
+
+    // Ищем первого жильца в MAX.
+    const { data: maxMembership, error: maxError } =
+      await supabaseAdmin
+        .from("max_unit_members")
+        .select("max_user_id")
+        .eq("unit_id", unitId)
+        .eq("status", "active")
+        .maybeSingle();
+
+    if (maxError) {
+      console.error(
+        "Ошибка поиска первого жильца в MAX:",
+        maxError
+      );
+    }
+
+    const message =
+      `У вас новый запрос на привязку к помещению ${unitName}. ` +
+      "Чтобы принять или отклонить запрос, перейдите в «Мой профиль».";
+
+    // Первый жилец зарегистрирован в Telegram.
+    if (telegramMembership?.telegram_user_id) {
+      const { data: telegramUser, error: telegramUserError } =
+        await supabaseAdmin
+          .from("telegram_users")
+          .select("telegram_id")
+          .eq("id", telegramMembership.telegram_user_id)
+          .maybeSingle();
+
+      if (telegramUserError) {
+        console.error(
+          "Ошибка получения Telegram ID первого жильца:",
+          telegramUserError
+        );
+      }
+
+      if (telegramUser?.telegram_id) {
+        await sendTelegramResidentNotification(
+          telegramUser.telegram_id,
+          message
+        );
+        return;
+      }
+    }
+
+    // Первый жилец зарегистрирован в MAX.
+    if (maxMembership?.max_user_id) {
+      const { data: maxUser, error: maxUserError } =
+        await supabaseAdmin
+          .from("max_users")
+          .select("max_id")
+          .eq("id", maxMembership.max_user_id)
+          .maybeSingle();
+
+      if (maxUserError) {
+        console.error(
+          "Ошибка получения MAX ID первого жильца:",
+          maxUserError
+        );
+      }
+
+      if (maxUser?.max_id) {
+        await sendMaxResidentNotification(
+          maxUser.max_id,
+          message
+        );
+        return;
+      }
+    }
+
+    console.error(
+      "Не удалось определить мессенджер первого жильца для уведомления. Unit ID:",
+      unitId
+    );
+  } catch (error) {
+    console.error(
+      "Ошибка уведомления первого жильца о новой заявке:",
+      error
+    );
+  }
+}
+
 // Формирование информации о пользователе MAX.
 function getMaxUserInfo(user: {
   max_id: string;
@@ -423,6 +620,17 @@ export async function POST(request: NextRequest) {
       },
     });
 
+    const unitName = getUnitName(
+      unit.unit_type,
+      unit.unit_number,
+      unit.unit_letter
+    );
+
+    // Уведомляем первого жильца, только если создана ожидающая заявка.
+    if (status === "pending") {
+      await notifyActiveResident(unit.id, unitName);
+    }
+
     // Уведомляем создателя.
     const notification = [
       status === "active"
@@ -430,11 +638,7 @@ export async function POST(request: NextRequest) {
         : "📩 <b>НОВАЯ ЗАЯВКА НА ПРИВЯЗКУ ЧЕРЕЗ MAX</b>",
       "",
       getMaxUserInfo(user),
-      `🏠 Помещение: ${getUnitName(
-        unit.unit_type,
-        unit.unit_number,
-        unit.unit_letter
-      )}`,
+      `🏠 Помещение: ${unitName}`,
       "",
       status === "active"
         ? "✅ Аккаунт автоматически привязан к помещению."

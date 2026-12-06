@@ -58,6 +58,17 @@ type LogEntry = {
   cancelled_by_name: string | null;
 };
 
+type MaintenanceStatus = {
+  last_started_at: string | null;
+  last_finished_at: string | null;
+  success: boolean | null;
+  deleted_logs: number;
+  deleted_completed_bookings: number;
+  deleted_cancelled_bookings: number;
+  deleted_blocks: number;
+  last_error: string | null;
+};
+
 type UnitMember = {
   id: number;
   unit_id: number;
@@ -103,6 +114,8 @@ export default function AdminPage() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [blocks, setBlocks] = useState<GazeboBlock[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [maintenance, setMaintenance] =
+    useState<MaintenanceStatus | null>(null);
   const [initData, setInitData] = useState("");
 
   const [activeTab, setActiveTab] = useState<
@@ -193,6 +206,7 @@ export default function AdminPage() {
       }
 
       setLogs(result.logs || []);
+      setMaintenance(result.maintenance ?? null);
     } finally {
       setLogsLoading(false);
     }
@@ -1375,6 +1389,134 @@ export default function AdminPage() {
 
         {activeTab === "logs" && (
           <section>
+            {/* Статистика автоматической очистки */}
+            <div className="mb-4 rounded-2xl bg-white p-5 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-bold text-slate-900">
+                  Автоматическая очистка базы данных
+                </h2>
+
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold ${
+                    maintenance?.success === true
+                      ? "bg-green-100 text-green-800"
+                      : maintenance?.success === false
+                        ? "bg-red-100 text-red-800"
+                        : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {maintenance?.success === true
+                    ? "Завершена успешно"
+                    : maintenance?.success === false
+                      ? "Ошибка выполнения"
+                      : maintenance?.last_started_at
+                        ? "Выполняется"
+                        : "Ожидает первого запуска"}
+                </span>
+              </div>
+
+              <p className="mb-4 text-sm leading-relaxed text-slate-600">
+                База данных автоматически очищается каждый день в 04:00
+                по московскому времени. Удаляются только старые записи
+                согласно установленным срокам хранения.
+              </p>
+
+              {!maintenance?.last_started_at ? (
+                <div className="rounded-xl bg-blue-50 p-4 text-sm leading-relaxed text-blue-900">
+                  Автоматическая очистка ещё не запускалась. Результаты
+                  появятся здесь после первого выполнения.
+                </div>
+              ) : (
+                <>
+                  <div className="mb-4 space-y-2 text-sm text-slate-700">
+                    <p>
+                      <strong>Последний запуск:</strong>{" "}
+                      {formatLogDateTime(maintenance.last_started_at)}
+                    </p>
+
+                    {maintenance.last_finished_at && (
+                      <p>
+                        <strong>Завершена:</strong>{" "}
+                        {formatLogDateTime(maintenance.last_finished_at)}
+                      </p>
+                    )}
+                  </div>
+
+                  {maintenance.success === true && (
+                    <div className="space-y-3">
+                      <h3 className="font-bold text-slate-900">
+                        Результат последней очистки
+                      </h3>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="rounded-xl bg-slate-50 p-3">
+                          <p className="text-xs text-slate-500">
+                            Удалено старых логов
+                          </p>
+                          <p className="mt-1 text-2xl font-bold text-slate-900">
+                            {maintenance.deleted_logs}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl bg-slate-50 p-3">
+                          <p className="text-xs text-slate-500">
+                            Удалено завершённых бронирований
+                          </p>
+                          <p className="mt-1 text-2xl font-bold text-slate-900">
+                            {maintenance.deleted_completed_bookings}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl bg-slate-50 p-3">
+                          <p className="text-xs text-slate-500">
+                            Удалено отменённых бронирований
+                          </p>
+                          <p className="mt-1 text-2xl font-bold text-slate-900">
+                            {maintenance.deleted_cancelled_bookings}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl bg-slate-50 p-3">
+                          <p className="text-xs text-slate-500">
+                            Удалено старых закрытий беседок
+                          </p>
+                          <p className="mt-1 text-2xl font-bold text-slate-900">
+                            {maintenance.deleted_blocks}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-green-50 p-3 text-sm leading-relaxed text-green-900">
+                        Очистка прошла успешно. Помещения, привязки
+                        пользователей, аккаунты и будущие бронирования
+                        не затрагиваются.
+                      </div>
+                    </div>
+                  )}
+
+                  {maintenance.success === false && (
+                    <div className="rounded-xl bg-red-50 p-4 text-sm leading-relaxed text-red-900">
+                      <p className="font-bold">При очистке произошла ошибка.</p>
+                      <p className="mt-2 break-words">
+                        {maintenance.last_error || "Причина не указана."}
+                      </p>
+                      <p className="mt-2">
+                        Удаления, выполненные в рамках неудачной операции,
+                        должны быть отменены транзакцией.
+                      </p>
+                    </div>
+                  )}
+
+                  {maintenance.success === null && (
+                    <div className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
+                      Выполнение началось, но результат ещё не записан.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Журнал событий */}
             <div className="mb-4 rounded-2xl bg-white p-5 shadow-sm">
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div>

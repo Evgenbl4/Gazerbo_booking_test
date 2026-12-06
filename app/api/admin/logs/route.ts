@@ -121,27 +121,28 @@ export async function POST(request: NextRequest) {
     let creationLogs: typeof currentLogs = [];
 
     if (cancelledBookingIds.length > 0) {
-      const { data: created, error: createdError } = await supabaseAdmin
-        .from("logs")
-        .select(`
-          id,
-          actor_type,
-          telegram_user_id,
-          max_user_id,
-          unit_id,
-          action,
-          booking_id,
-          block_id,
-          gazebo_number,
-          booking_date,
-          start_time,
-          end_time,
-          reason,
-          details,
-          created_at
-        `)
-        .eq("action", "booking_created")
-        .in("booking_id", cancelledBookingIds);
+      const { data: created, error: createdError } =
+        await supabaseAdmin
+          .from("logs")
+          .select(`
+            id,
+            actor_type,
+            telegram_user_id,
+            max_user_id,
+            unit_id,
+            action,
+            booking_id,
+            block_id,
+            gazebo_number,
+            booking_date,
+            start_time,
+            end_time,
+            reason,
+            details,
+            created_at
+          `)
+          .eq("action", "booking_created")
+          .in("booking_id", cancelledBookingIds);
 
       if (createdError) throw createdError;
 
@@ -180,7 +181,12 @@ export async function POST(request: NextRequest) {
       ),
     ];
 
-    const [telegramResult, maxResult, unitsResult] = await Promise.all([
+    const [
+      telegramResult,
+      maxResult,
+      unitsResult,
+      maintenanceResult,
+    ] = await Promise.all([
       telegramUserIds.length > 0
         ? supabaseAdmin
             .from("telegram_users")
@@ -201,11 +207,27 @@ export async function POST(request: NextRequest) {
             .select("id, unit_type, unit_number, unit_letter")
             .in("id", unitIds)
         : Promise.resolve({ data: [], error: null }),
+
+      supabaseAdmin
+        .from("maintenance_status")
+        .select(`
+          last_started_at,
+          last_finished_at,
+          success,
+          deleted_logs,
+          deleted_completed_bookings,
+          deleted_cancelled_bookings,
+          deleted_blocks,
+          last_error
+        `)
+        .eq("id", 1)
+        .maybeSingle(),
     ]);
 
     if (telegramResult.error) throw telegramResult.error;
     if (maxResult.error) throw maxResult.error;
     if (unitsResult.error) throw unitsResult.error;
+    if (maintenanceResult.error) throw maintenanceResult.error;
 
     const telegramUsers = telegramResult.data ?? [];
     const maxUsers = maxResult.data ?? [];
@@ -276,6 +298,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       logs: result,
+      maintenance: maintenanceResult.data ?? null,
     });
   } catch (error) {
     console.error("Ошибка POST /api/admin/logs:", error);
