@@ -299,17 +299,19 @@ export async function POST(request: NextRequest) {
 
     const [startHour, startMinute] = time.split(":").map(Number);
 
+    const allowedStartHours = [10, 12, 14, 16, 18, 20];
+
     if (
       !Number.isInteger(startHour) ||
       !Number.isInteger(startMinute) ||
-      startHour < 10 ||
-      startHour >= 23 ||
+      !allowedStartHours.includes(startHour) ||
       startMinute !== 0
     ) {
       return NextResponse.json(
         {
           success: false,
-          error: "Время начала должно быть целым часом с 10:00 до 22:00.",
+          error:
+            "Время начала должно быть одним из доступных: 10:00, 12:00, 14:00, 16:00, 18:00 или 20:00.",
         },
         { status: 400 }
       );
@@ -335,7 +337,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: "Некорректная продолжительность бронирования до конца дня.",
+            error:
+              "Некорректная продолжительность бронирования до конца дня.",
           },
           { status: 400 }
         );
@@ -343,11 +346,11 @@ export async function POST(request: NextRequest) {
 
       calculatedEndTime = "23:00";
     } else {
-      if (parsedDuration < 2 || parsedDuration > 6) {
+      if (![2, 4, 6].includes(parsedDuration)) {
         return NextResponse.json(
           {
             success: false,
-            error: "Длительность должна быть от 2 до 6 часов.",
+            error: "Длительность должна составлять 2, 4 или 6 часов.",
           },
           { status: 400 }
         );
@@ -455,7 +458,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Создаём бронирование через новую SQL-функцию
+    // Создаём бронирование через SQL-функцию
     const { data, error: bookingError } = await supabaseAdmin.rpc(
       "create_gazebo_booking_max_v2",
       {
@@ -577,3 +580,4 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+

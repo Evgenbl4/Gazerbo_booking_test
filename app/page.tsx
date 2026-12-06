@@ -26,6 +26,9 @@ const TELEGRAM_GROUP_LINK = "https://t.me/+svKZMIrp_XxhZmRi";
 
 const LETTERED_APARTMENTS = [10, 14, 22, 39, 43];
 
+const BOOKING_START_HOURS = [10, 12, 14, 16, 18, 20];
+const NORMAL_DURATIONS = [2, 4, 6];
+
 type Platform = "telegram" | "max";
 
 type Booking = {
@@ -1033,17 +1036,25 @@ export default function Home() {
       return;
     }
 
+    if (!BOOKING_START_HOURS.includes(selectedStart)) {
+      setMessage("Выберите время начала из доступных интервалов.");
+      return;
+    }
+
     const bookingDuration = untilEndOfDay
       ? 23 - selectedStart
       : duration;
 
-    if (bookingDuration < 2) {
-      setMessage("Минимальная продолжительность бронирования — 2 часа.");
+    if (bookingDuration < 2 || selectedStart + bookingDuration > 23) {
+      setMessage("Бронирование должно закончиться не позднее 23:00.");
       return;
     }
 
-    if (!untilEndOfDay && (bookingDuration < 2 || bookingDuration > 6)) {
-      setMessage("Обычное бронирование возможно от 2 до 6 часов.");
+    if (
+      !untilEndOfDay &&
+      !NORMAL_DURATIONS.includes(bookingDuration)
+    ) {
+      setMessage("Обычная продолжительность — только 2, 4 или 6 часов.");
       return;
     }
 
@@ -1157,13 +1168,6 @@ export default function Home() {
       label: `${number}А`,
     })),
   ];
-
-  const maxNumber = unitType === "flat" ? 136 : 56;
-
-  const maxNormalDuration =
-    selectedStart === null
-      ? 6
-      : Math.min(6, 23 - selectedStart);
 
   const canBookUntilEndOfDay =
     selectedStart !== null && 23 - selectedStart >= 2;
@@ -1619,10 +1623,7 @@ export default function Home() {
 
                       {!loading && !error && (
                         <div className="mt-4 space-y-3">
-                          {Array.from(
-                            { length: 13 },
-                            (_, index) => index + 10
-                          ).map((hour) => {
+                          {BOOKING_START_HOURS.map((hour) => {
                             const calendarCancelBooking =
                               bookingToCancel &&
                               cancelSource === "calendar" &&
@@ -1674,7 +1675,7 @@ export default function Home() {
                                       bookingToCancel?.id === booking?.id &&
                                       cancelSource === "calendar";
 
-                                    const canSelectHour = hour <= 21;
+                                    const canSelectHour = true;
 
                                     return (
                                       <div key={gazeboNumber}>
@@ -1815,19 +1816,13 @@ export default function Home() {
                           </p>
 
                           <p className="mt-2 text-sm text-slate-700">
-                            Выберите обычную продолжительность от 2 до 6 часов
-                            или забронируйте до конца дня.
+                            Выберите обычную продолжительность: 2, 4 или 6
+                            часов, либо забронируйте до конца дня.
                           </p>
 
                           <div className="mt-3 grid grid-cols-3 gap-2">
-                            {Array.from(
-                              {
-                                length: Math.max(
-                                  0,
-                                  maxNormalDuration - 1
-                                ),
-                              },
-                              (_, index) => index + 2
+                            {NORMAL_DURATIONS.filter(
+                              (hours) => selectedStart + hours <= 23
                             ).map((hours) => {
                               const available =
                                 isSelectedGazeboAvailable(hours);
@@ -1937,8 +1932,9 @@ export default function Home() {
                       </p>
 
                       <p className="mt-1 text-xs text-green-900">
-                        Обычная бронь — от 2 до 6 часов. Также можно выбрать
-                        время до конца дня.
+                        Время начала — с 10:00 с интервалом 2 часа. Обычная
+                        бронь — 2, 4 или 6 часов. Также можно выбрать время
+                        до конца дня.
                       </p>
                     </div>
                   </>

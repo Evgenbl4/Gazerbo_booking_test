@@ -406,17 +406,20 @@ export async function POST(request: NextRequest) {
 
     const [startHour, startMinute] = startTime.split(":").map(Number);
 
+    // Разрешённое время начала: только с шагом 2 часа
+    const allowedStartHours = [10, 12, 14, 16, 18, 20];
+
     if (
       !Number.isInteger(startHour) ||
       !Number.isInteger(startMinute) ||
-      startHour < 10 ||
-      startHour >= 23 ||
+      !allowedStartHours.includes(startHour) ||
       startMinute !== 0
     ) {
       return NextResponse.json(
         {
           success: false,
-          error: "Время начала должно быть целым часом с 10:00 до 22:00.",
+          error:
+            "Время начала должно быть 10:00, 12:00, 14:00, 16:00, 18:00 или 20:00.",
         },
         { status: 400 }
       );
@@ -452,7 +455,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: "Некорректная продолжительность бронирования до конца дня.",
+            error:
+              "Некорректная продолжительность бронирования до конца дня.",
           },
           { status: 400 }
         );
@@ -460,11 +464,13 @@ export async function POST(request: NextRequest) {
 
       endTime = "23:00";
     } else {
-      if (durationHours < 2 || durationHours > 6) {
+      // Обычное бронирование: строго 2, 4 или 6 часов
+      if (![2, 4, 6].includes(durationHours)) {
         return NextResponse.json(
           {
             success: false,
-            error: "Длительность должна быть от 2 до 6 часов.",
+            error:
+              "Продолжительность обычного бронирования может составлять только 2, 4 или 6 часов.",
           },
           { status: 400 }
         );
@@ -605,7 +611,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Создаём бронирование через новую Supabase RPC
+    // Создаём бронирование через Supabase RPC
     const { data, error: bookingError } =
       await supabaseAdmin.rpc("create_gazebo_booking_v2", {
         p_telegram_user_id: telegramId,
