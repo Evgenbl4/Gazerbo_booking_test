@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { after } from "next/server";
 import { supabaseAdmin } from "@/app/lib/supabase";
 import { validateMaxInitData } from "@/app/lib/max-auth";
 
@@ -13,8 +14,14 @@ function escapeHtml(value: unknown): string {
     .replace(/>/g, "&gt;");
 }
 
-function getUnitName(unitType: string, unitNumber: number) {
-  return `${unitType === "flat" ? "Квартира" : "Апартаменты"} №${unitNumber}`;
+function getUnitName(
+  unitType: string,
+  unitNumber: number,
+  unitLetter = ""
+) {
+  return `${
+    unitType === "flat" ? "Квартира" : "Апартаменты"
+  } №${unitNumber}${unitLetter}`;
 }
 
 async function sendAdminNotification(message: string) {
@@ -117,67 +124,100 @@ export async function GET(request: NextRequest) {
     if (telegramResult.error) throw telegramResult.error;
     if (maxResult.error) throw maxResult.error;
 
-    const telegramRequests = await Promise.all(
-      (telegramResult.data ?? []).map(async (item) => {
-        const [unitResult, senderResult] = await Promise.all([
-          supabaseAdmin
-            .from("units")
-            .select("unit_type, unit_number")
-            .eq("id", item.unit_id)
-            .maybeSingle(),
+    const telegramRows = telegramResult.data ?? [];
+    const maxRows = maxResult.data ?? [];
 
-          supabaseAdmin
-            .from("telegram_users")
-            .select("first_name")
-            .eq("id", item.telegram_user_id)
-            .maybeSingle(),
-        ]);
+    const allUnitIds = [
+      ...new Set([
+        ...telegramRows.map((item) => item.unit_id),
+        ...maxRows.map((item) => item.unit_id),
+      ]),
+    ];
 
-        if (unitResult.error) throw unitResult.error;
-        if (senderResult.error) throw senderResult.error;
+    const telegramUserIds = [
+      ...new Set(
+        telegramRows.map((item) => item.telegram_user_id)
+      ),
+    ];
 
-        return {
-          id: item.id,
-          platform: "telegram",
-          unitId: item.unit_id,
-          unitType: unitResult.data?.unit_type ?? null,
-          unitNumber: unitResult.data?.unit_number ?? null,
-          firstName: senderResult.data?.first_name ?? "Жилец",
-          createdAt: item.created_at,
-        };
-      })
+    const maxUserIds = [
+      ...new Set(maxRows.map((item) => item.max_user_id)),
+    ];
+
+    const [unitsResult, telegramUsersResult, maxUsersResult] =
+      await Promise.all([
+        allUnitIds.length
+          ? supabaseAdmin
+              .from("units")
+              .select("id, unit_type, unit_number, unit_letter")
+              .in("id", allUnitIds)
+          : Promise.resolve({ data: [], error: null }),
+
+        telegramUserIds.length
+          ? supabaseAdmin
+              .from("telegram_users")
+              .select("id, first_name")
+              .in("id", telegramUserIds)
+          : Promise.resolve({ data: [], error: null }),
+
+        maxUserIds.length
+          ? supabaseAdmin
+              .from("max_users")
+              .select("id, first_name")
+              .in("id", maxUserIds)
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+
+    if (unitsResult.error) throw unitsResult.error;
+    if (telegramUsersResult.error) throw telegramUsersResult.error;
+    if (maxUsersResult.error) throw maxUsersResult.error;
+
+    const unitsMap = new Map(
+      (unitsResult.data ?? []).map((unit) => [unit.id, unit])
     );
 
-    const maxRequests = await Promise.all(
-      (maxResult.data ?? []).map(async (item) => {
-        const [unitResult, senderResult] = await Promise.all([
-          supabaseAdmin
-            .from("units")
-            .select("unit_type, unit_number")
-            .eq("id", item.unit_id)
-            .maybeSingle(),
-
-          supabaseAdmin
-            .from("max_users")
-            .select("first_name")
-            .eq("id", item.max_user_id)
-            .maybeSingle(),
-        ]);
-
-        if (unitResult.error) throw unitResult.error;
-        if (senderResult.error) throw senderResult.error;
-
-        return {
-          id: item.id,
-          platform: "max",
-          unitId: item.unit_id,
-          unitType: unitResult.data?.unit_type ?? null,
-          unitNumber: unitResult.data?.unit_number ?? null,
-          firstName: senderResult.data?.first_name ?? "Жилец",
-          createdAt: item.created_at,
-        };
-      })
+    const telegramUsersMap = new Map(
+      (telegramUsersResult.data ?? []).map((user) => [
+        user.id,
+        user,
+      ])
     );
+
+    const maxUsersMap = new Map(
+      (maxUsersResult.data ?? []).map((user) => [user.id, user])
+    );
+
+    const telegramRequests = telegramRows.map((item) => {
+      const unit = unitsMap.get(item.unit_id);
+      const sender = telegramUsersMap.get(item.telegram_user_id);
+
+      return {
+        id: item.id,
+        platform: "telegram",
+        unitId: item.unit_id,
+        unitType: unit?.unit_type ?? null,
+        unitNumber: unit?.unit_number ?? null,
+        unitLetter: unit?.unit_letter ?? "",
+        firstName: sender?.first_name ?? "Жилец",
+        createdAt: item.created_at,
+      };
+    });
+
+    const maxRequests = maxRows.map((item) => {
+      const unit = unitsMap.get(item.unit_id);
+      const sender = maxUsersMap.get(item.max_user_id);
+
+      return {
+        id: item.id,
+        platform: "max",
+        unitId: item.unit_id,
+        unitType: unit?.unit_type ?? null,
+        unitNumber: unit?.unit_number ?? null,
+        unitLetter: unit?.unit_letter ?? "",
+        firstName: sender?.first_name ?? "Жилец",
+        createdAt: item.created_at,
+      };
+    });
 
     return NextResponse.json({
       requests: [...telegramRequests, ...maxRequests],
@@ -289,7 +329,7 @@ export async function POST(request: NextRequest) {
 
     const { data: unit, error: unitError } = await supabaseAdmin
       .from("units")
-      .select("unit_type, unit_number")
+      .select("unit_type, unit_number, unit_letter")
       .eq("id", pendingRequest.unit_id)
       .maybeSingle();
 
@@ -391,6 +431,7 @@ export async function POST(request: NextRequest) {
       membershipId: requestId,
       unitType: unit.unit_type,
       unitNumber: unit.unit_number,
+      unitLetter: unit.unit_letter ?? "",
       ...(platform === "telegram"
         ? {
             approvedOrRejectedTelegramUserId:
@@ -431,7 +472,11 @@ export async function POST(request: NextRequest) {
         ? "✅ <b>ЗАЯВКА НА ПРИВЯЗКУ ПОДТВЕРЖДЕНА</b>"
         : "❌ <b>ЗАЯВКА НА ПРИВЯЗКУ ОТКЛОНЕНА</b>",
       "",
-      `🏠 Помещение: ${getUnitName(unit.unit_type, unit.unit_number)}`,
+      `🏠 Помещение: ${getUnitName(
+        unit.unit_type,
+        unit.unit_number,
+        unit.unit_letter ?? ""
+      )}`,
       `📱 Платформа заявителя: ${
         platform === "telegram" ? "Telegram" : "MAX"
       }`,
@@ -451,7 +496,11 @@ export async function POST(request: NextRequest) {
       .filter(Boolean)
       .join("\n");
 
-    await sendAdminNotification(notification);
+    // Уведомление отправляется после ответа пользователю.
+    // Ошибка Telegram не задерживает обработку заявки.
+    after(async () => {
+      await sendAdminNotification(notification);
+    });
 
     return NextResponse.json({
       success: true,

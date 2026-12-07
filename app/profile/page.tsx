@@ -16,6 +16,7 @@ type Membership = {
   status: "active" | "pending";
   unitType: UnitType;
   unitNumber: number;
+  unitLetter?: string;
 };
 
 type UnitRequest = {
@@ -25,6 +26,7 @@ type UnitRequest = {
   firstName: string;
   unitType: UnitType | null;
   unitNumber: number | null;
+  unitLetter?: string;
   createdAt?: string;
 };
 
@@ -52,6 +54,9 @@ type Confirmation =
   | { type: "disconnect" }
   | { type: "removeMember"; member: UnitMember }
   | null;
+
+const LETTERED_APARTMENTS = [10, 14, 22, 39, 43];
+const APARTMENT_LETTER = "А";
 
 async function readResponse(response: Response) {
   const text = await response.text();
@@ -108,11 +113,32 @@ export default function ProfilePage() {
 
   const [actionLoading, setActionLoading] = useState(false);
 
+  const [processingRequestKey, setProcessingRequestKey] =
+    useState<string | null>(null);
+
   const api = platform === "max" ? "/api/max" : "/api";
   const maxNumber = unitType === "flat" ? 136 : 56;
   const platformTitle = platform === "max" ? "MAX" : "Telegram";
 
-  // Определение платформы
+  // Список помещений для выбора.
+  const unitOptions =
+    unitType === "flat"
+      ? Array.from({ length: 136 }, (_, index) => ({
+          value: `${index + 1}|`,
+          label: String(index + 1),
+        }))
+      : [
+          ...Array.from({ length: 56 }, (_, index) => ({
+            value: `${index + 1}|`,
+            label: String(index + 1),
+          })),
+          ...LETTERED_APARTMENTS.map((number) => ({
+            value: `${number}|${APARTMENT_LETTER}`,
+            label: `${number}${APARTMENT_LETTER}`,
+          })),
+        ];
+
+  // Определение платформы.
   useEffect(() => {
     let cancelled = false;
     let attempts = 0;
@@ -184,7 +210,7 @@ export default function ProfilePage() {
     };
   }, []);
 
-  // Авторизация MAX
+  // Авторизация MAX.
   const authenticateMax = useCallback(async (data: string) => {
     const response = await fetch("/api/max/auth", {
       method: "POST",
@@ -199,7 +225,7 @@ export default function ProfilePage() {
     }
   }, []);
 
-  // Загрузка привязки
+  // Загрузка привязки.
   const loadMembership = useCallback(
     async (data: string, currentPlatform: Platform) => {
       const currentApi =
@@ -220,7 +246,7 @@ export default function ProfilePage() {
     []
   );
 
-  // Загрузка заявок
+  // Загрузка заявок.
   const loadRequests = useCallback(
     async (data: string, currentPlatform: Platform) => {
       const currentApi =
@@ -242,7 +268,7 @@ export default function ProfilePage() {
     []
   );
 
-  // Загрузка участников
+  // Загрузка участников.
   const loadMembers = useCallback(
     async (data: string, currentPlatform: Platform) => {
       const currentApi =
@@ -269,7 +295,7 @@ export default function ProfilePage() {
     []
   );
 
-  // Загрузка истории бронирований
+  // Загрузка истории бронирований.
   const loadHistory = useCallback(
     async (data: string, currentPlatform: Platform) => {
       const currentApi =
@@ -307,7 +333,7 @@ export default function ProfilePage() {
     []
   );
 
-  // Первоначальная загрузка
+  // Первоначальная загрузка.
   useEffect(() => {
     if (!appReady || !initData || !platform) return;
 
@@ -325,11 +351,23 @@ export default function ProfilePage() {
 
         if (cancelled) return;
 
+        // Заявки загружаются независимо от привязки.
+        void loadRequests(initData, currentPlatform).catch(
+          (loadError) => {
+            console.error("Ошибка загрузки заявок:", loadError);
+
+            if (!cancelled) {
+              setMessage(
+                loadError instanceof Error
+                  ? loadError.message
+                  : "Не удалось загрузить заявки."
+              );
+            }
+          }
+        );
+
+        // Не ждём загрузки заявок для отображения привязки.
         await loadMembership(initData, currentPlatform);
-
-        if (cancelled) return;
-
-        await loadRequests(initData, currentPlatform);
       } catch (loadError) {
         console.error("Ошибка загрузки профиля:", loadError);
 
@@ -359,7 +397,7 @@ export default function ProfilePage() {
     loadRequests,
   ]);
 
-  // Загрузка участников
+  // Загрузка участников.
   useEffect(() => {
     if (
       !appReady ||
@@ -406,7 +444,7 @@ export default function ProfilePage() {
     loadMembers,
   ]);
 
-  // Автоматическая загрузка истории после получения привязки
+  // Автоматическая загрузка истории после получения привязки.
   useEffect(() => {
     if (
       !appReady ||
@@ -433,7 +471,7 @@ export default function ProfilePage() {
     loadHistory,
   ]);
 
-  // Обновление профиля
+  // Обновление профиля.
   async function reloadProfile() {
     if (!initData || !platform) return;
 
@@ -448,8 +486,19 @@ export default function ProfilePage() {
         await authenticateMax(initData);
       }
 
+      // Список заявок обновляется параллельно.
+      void loadRequests(initData, currentPlatform).catch(
+        (loadError) => {
+          console.error("Ошибка обновления заявок:", loadError);
+          setMessage(
+            loadError instanceof Error
+              ? loadError.message
+              : "Не удалось обновить заявки."
+          );
+        }
+      );
+
       await loadMembership(initData, currentPlatform);
-      await loadRequests(initData, currentPlatform);
     } catch (loadError) {
       setError(
         loadError instanceof Error
@@ -461,7 +510,7 @@ export default function ProfilePage() {
     }
   }
 
-  // Привязка помещения
+  // Привязка помещения.
   async function connectUnit() {
     if (!initData || !platform) return;
 
@@ -474,14 +523,24 @@ export default function ProfilePage() {
       return;
     }
 
-    const number = Number(unitNumber);
+    const [numberValue, letterValue = ""] = unitNumber.split("|");
+    const number = Number(numberValue);
+    const unitLetter = letterValue;
 
     if (
       !Number.isInteger(number) ||
       number < 1 ||
-      number > maxNumber
+      (unitType === "flat" && number > maxNumber) ||
+      (unitType === "flat" && unitLetter !== "") ||
+      (unitType === "apartment" &&
+        unitLetter === "" &&
+        number > 56) ||
+      (unitType === "apartment" &&
+        unitLetter === APARTMENT_LETTER &&
+        !LETTERED_APARTMENTS.includes(number)) ||
+      !["", APARTMENT_LETTER].includes(unitLetter)
     ) {
-      setMessage(`Выберите номер от 1 до ${maxNumber}.`);
+      setMessage("Выберите существующее помещение.");
       return;
     }
 
@@ -497,6 +556,7 @@ export default function ProfilePage() {
           initData,
           unitType,
           unitNumber: number,
+          unitLetter,
         }),
       });
 
@@ -508,8 +568,10 @@ export default function ProfilePage() {
 
       setMessage(result.message || "Заявка отправлена.");
 
-      await loadMembership(initData, currentPlatform);
-      await loadRequests(initData, currentPlatform);
+      await Promise.all([
+        loadMembership(initData, currentPlatform),
+        loadRequests(initData, currentPlatform),
+      ]);
     } catch (connectError) {
       setMessage(
         connectError instanceof Error
@@ -521,7 +583,7 @@ export default function ProfilePage() {
     }
   }
 
-  // Отвязка помещения
+  // Отвязка помещения.
   async function disconnectUnit() {
     if (!initData || !platform || actionLoading) return;
 
@@ -549,8 +611,10 @@ export default function ProfilePage() {
       setConfirmation(null);
       setMessage(result.message || "Помещение отвязано.");
 
-      await loadMembership(initData, currentPlatform);
-      await loadRequests(initData, currentPlatform);
+      await Promise.all([
+        loadMembership(initData, currentPlatform),
+        loadRequests(initData, currentPlatform),
+      ]);
     } catch (disconnectError) {
       setMessage(
         disconnectError instanceof Error
@@ -562,7 +626,7 @@ export default function ProfilePage() {
     }
   }
 
-  // Удаление другого участника
+  // Удаление другого участника.
   async function removeMember(member: UnitMember) {
     if (!initData || !platform || actionLoading) return;
 
@@ -610,17 +674,20 @@ export default function ProfilePage() {
     }
   }
 
-  // Обработка заявки
+  // Обработка заявки.
   async function handleRequest(
     request: UnitRequest,
     action: "approve" | "reject"
   ) {
-    if (!initData || !platform) return;
+    if (!initData || !platform || processingRequestKey) return;
 
     const currentPlatform = platform;
     const currentApi =
       currentPlatform === "max" ? "/api/max" : "/api";
 
+    const requestKey = `${request.platform}-${request.id}`;
+
+    setProcessingRequestKey(requestKey);
     setMessage("");
     setError("");
 
@@ -642,13 +709,33 @@ export default function ProfilePage() {
         throw new Error(result.error || "Не удалось обработать заявку.");
       }
 
+      // Сразу убираем обработанную заявку из интерфейса.
+      setRequests((currentRequests) =>
+        currentRequests.filter(
+          (item) =>
+            !(
+              item.id === request.id &&
+              item.platform === request.platform
+            )
+        )
+      );
+
       setMessage(result.message || "Заявка обработана.");
 
-      await loadMembership(initData, currentPlatform);
-      await loadRequests(initData, currentPlatform);
+      // Обновляем данные в фоне, не задерживая интерфейс.
+      void loadRequests(initData, currentPlatform).catch(
+        (loadError) => {
+          console.error("Ошибка обновления заявок:", loadError);
+        }
+      );
 
-      if (membership?.status === "active") {
-        await loadMembers(initData, currentPlatform);
+      // При подтверждении обновляем список участников.
+      if (action === "approve") {
+        void loadMembers(initData, currentPlatform).catch(
+          (loadError) => {
+            console.error("Ошибка обновления участников:", loadError);
+          }
+        );
       }
     } catch (requestError) {
       setMessage(
@@ -656,6 +743,8 @@ export default function ProfilePage() {
           ? requestError.message
           : "Произошла ошибка."
       );
+    } finally {
+      setProcessingRequestKey(null);
     }
   }
 
@@ -667,7 +756,7 @@ export default function ProfilePage() {
   const platformLabel = (value: Platform) =>
     value === "max" ? "MAX" : "Telegram";
 
-  // Форматирование даты бронирования
+  // Форматирование даты бронирования.
   function formatBookingDate(value: string) {
     const parts = value.split("-");
 
@@ -676,12 +765,12 @@ export default function ProfilePage() {
     return `${parts[2]}.${parts[1]}.${parts[0]}`;
   }
 
-  // Форматирование времени использования беседки
+  // Форматирование времени использования беседки.
   function formatBookingTime(value: string) {
     return value.slice(0, 5);
   }
 
-  // Форматирование даты и времени создания или отмены
+  // Форматирование даты и времени создания или отмены.
   function formatHistoryDateTime(value: string | null) {
     if (!value) {
       return "Данные не сохранены";
@@ -703,7 +792,7 @@ export default function ProfilePage() {
     }).format(date);
   }
 
-  // Встроенное подтверждение отвязки
+  // Встроенное подтверждение отвязки.
   function renderDisconnectConfirmation() {
     if (confirmation?.type !== "disconnect") return null;
 
@@ -741,7 +830,7 @@ export default function ProfilePage() {
     );
   }
 
-  // Встроенное подтверждение удаления участника
+  // Встроенное подтверждение удаления участника.
   function renderMemberConfirmation(member: UnitMember) {
     if (
       confirmation?.type !== "removeMember" ||
@@ -829,7 +918,7 @@ export default function ProfilePage() {
 
           {appReady && membershipLoading && (
             <div className="rounded-xl bg-blue-50 p-4 text-sm font-medium text-blue-900">
-              Загружаем профиль...
+              Загружаем привязку помещения...
             </div>
           )}
 
@@ -866,6 +955,7 @@ export default function ProfilePage() {
 
                     <p className="mt-2 text-2xl font-bold text-slate-900">
                       {unitTitle} №{membership.unitNumber}
+                      {membership.unitLetter || ""}
                     </p>
                   </div>
 
@@ -1047,15 +1137,19 @@ export default function ProfilePage() {
                 >
                   <option value="">Выберите номер</option>
 
-                  {Array.from(
-                    { length: maxNumber },
-                    (_, index) => index + 1
-                  ).map((number) => (
-                    <option key={number} value={String(number)}>
-                      {number}
+                  {unitOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
                     </option>
                   ))}
                 </select>
+
+                {unitType === "apartment" && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    В списке также доступны апартаменты с литерой «А»:
+                    10А, 14А, 22А, 39А и 43А.
+                  </p>
+                )}
 
                 <button
                   type="button"
@@ -1099,9 +1193,15 @@ export default function ProfilePage() {
                         ? "Апартамент"
                         : "Помещение";
 
+                  const requestKey =
+                    `${request.platform}-${request.id}`;
+
+                  const requestProcessing =
+                    processingRequestKey === requestKey;
+
                   return (
                     <div
-                      key={`${request.platform}-${request.id}`}
+                      key={requestKey}
                       className="mt-4 rounded-xl border border-blue-200 bg-white p-4"
                     >
                       <p className="font-bold text-slate-900">
@@ -1127,7 +1227,7 @@ export default function ProfilePage() {
 
                         <p className="mt-1 font-bold text-slate-900">
                           {request.unitNumber !== null
-                            ? `${requestUnitTitle} №${request.unitNumber}`
+                            ? `${requestUnitTitle} №${request.unitNumber}${request.unitLetter || ""}`
                             : "Номер не указан"}
                         </p>
                       </div>
@@ -1135,22 +1235,28 @@ export default function ProfilePage() {
                       <div className="mt-3 grid grid-cols-2 gap-2">
                         <button
                           type="button"
+                          disabled={Boolean(processingRequestKey)}
                           onClick={() =>
                             handleRequest(request, "approve")
                           }
-                          className="rounded-xl bg-green-800 py-3 font-bold text-white"
+                          className="rounded-xl bg-green-800 py-3 font-bold text-white disabled:opacity-50"
                         >
-                          Подтвердить
+                          {requestProcessing
+                            ? "Обрабатываем..."
+                            : "Подтвердить"}
                         </button>
 
                         <button
                           type="button"
+                          disabled={Boolean(processingRequestKey)}
                           onClick={() =>
                             handleRequest(request, "reject")
                           }
-                          className="rounded-xl bg-red-700 py-3 font-bold text-white"
+                          className="rounded-xl bg-red-700 py-3 font-bold text-white disabled:opacity-50"
                         >
-                          Отклонить
+                          {requestProcessing
+                            ? "Обрабатываем..."
+                            : "Отклонить"}
                         </button>
                       </div>
                     </div>
