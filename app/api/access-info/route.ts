@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { validate, parse } from "@tma.js/init-data-node";
-import { supabaseAdmin } from "@/app/lib/supabase";
-import { checkTelegramGroupMembership } from "@/app/lib/telegram-group";
+import { supabaseAdmin } from "../lib/supabase";
+import { checkTelegramGroupMembership } from "../lib/telegram-group";
 
 export const runtime = "nodejs";
 

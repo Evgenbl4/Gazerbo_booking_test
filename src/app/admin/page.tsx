@@ -5,8 +5,8 @@ import Link from "next/link";
 
 // Types
 type Platform = "telegram" | "max";
-type BookingStatus = "active" | "cancelled" | "pending";
 type UnitType = "flat" | "apartment";
+type BookingStatus = "active" | "cancelled" | "pending";
 
 interface Booking {
   id: number;
@@ -20,14 +20,6 @@ interface Booking {
   status: BookingStatus;
 }
 
-interface GazeboBlock {
-  id: number;
-  booking_date: string;
-  start_time: string;
-  end_time: string;
-  gazebo_number: number;
-}
-
 interface Membership {
   id: number;
   status: "active" | "pending" | "rejected";
@@ -35,6 +27,14 @@ interface Membership {
   unitType: UnitType;
   unitNumber: number;
   unitLetter: string;
+}
+
+interface BlockedGazebo {
+  id: number;
+  gazebo_number: number;
+  start_date: string;
+  end_date: string;
+  reason: string;
 }
 
 // Constants
@@ -61,11 +61,6 @@ function hourFromTime(time: string) {
   return Number(time.split(':')[0]);
 }
 
-function formatBookingDate(dateKey: string) {
-  const date = dateFromKey(dateKey);
-  return `${date.getUTCDate()} ${['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'][date.getUTCMonth()]} ${date.getUTCFullYear()}`;
-}
-
 export default function AdminPage() {
   const todayKey = dateKey(new Date());
   const lastDate = addDays(todayKey, 14);
@@ -75,25 +70,24 @@ export default function AdminPage() {
   const [platformReady, setPlatformReady] = useState(false);
   const [platformChecking, setPlatformChecking] = useState(true);
 
+  const [membership, setMembership] = useState<Membership | null>(null);
+  const [membershipLoading, setMembershipLoading] = useState(false);
+  const [membershipError, setMembershipError] = useState(false);
+
   const [bookings, setBookings] = useState<Booking[]>([]);
-  const [blocks, setBlocks] = useState<GazeboBlock[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const [selectedDate, setSelectedDate] = useState(todayKey);
-  const [selectedGazebo, setSelectedGazebo] = useState<number | null>(null);
+  const [blockedGazebo, setBlockedGazebo] = useState<BlockedGazebo | null>(null);
+  const [blockedGazeboLoading, setBlockedGazeboLoading] = useState(false);
 
-  const [bookingToCancel, setBookingToCancel] = useState<Booking | null>(null);
-  const [cancellingBookingId, setCancellingBookingId] = useState<number | null>(
-    null
-  );
-
-  const [blockDate, setBlockDate] = useState(todayKey);
-  const [blockStartHour, setBlockStartHour] = useState(10);
-  const [blockEndHour, setBlockEndHour] = useState(14);
-  const [blockingGazebo, setBlockingGazebo] = useState<number | null>(null);
-  const [blocking, setBlocking] = useState(false);
+  const [newBlockedGazebo, setNewBlockedGazebo] = useState({
+    gazeboNumber: 1,
+    startDate: todayKey,
+    endDate: todayKey,
+    reason: "",
+  });
 
   // Определение платформы и авторизация.
   useEffect(() => {
@@ -103,6 +97,7 @@ export default function AdminPage() {
 
     async function connectApp() {
       const telegram = window.Telegram?.WebApp;
+      const max = window.WebApp;
 
       let detectedPlatform: Platform | null = null;
       let data = "";
@@ -110,6 +105,9 @@ export default function AdminPage() {
       if (telegram?.initData) {
         detectedPlatform = "telegram";
         data = telegram.initData;
+      } else if (max?.initData) {
+        detectedPlatform = "max";
+        data = max.initData;
       }
 
       if (!detectedPlatform || !data) {
@@ -129,11 +127,21 @@ export default function AdminPage() {
       setPlatform(detectedPlatform);
       setInitData(data);
 
-      telegram?.ready();
-      telegram?.expand();
+      if (detectedPlatform === "telegram") {
+        telegram?.ready();
+        telegram?.expand();
+      } else {
+        max?.ready?.();
+        max?.expand?.();
+      }
 
       try {
-        const response = await fetch("/api/telegram", {
+        const authUrl =
+          detectedPlatform === "telegram"
+            ? "/api/telegram"
+            : "/api/max/auth";
+
+        const response = await fetch(authUrl, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -174,61 +182,117 @@ export default function AdminPage() {
     };
   }, []);
 
-  // Первоначальная загрузка календаря.
+  // Проверка привязки помещения.
+  async function loadMembership(data = initData) {
+    if (!data || !platform) return;
+
+    setMembershipLoading(true);
+    setMembershipError(false);
+
+    try {
+      const response = await fetch(
+        `/api/unit?initData=${encodeURIComponent(data)}`,
+        {
+          cache: "no-store",
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Не удалось проверить привязку"
+        );
+      }
+
+      const membershipData = result.membership ?? null;
+
+      if (membershipData) {
+        setMembership({
+          id: Number(membershipData.id),
+          status: membershipData.status,
+          unitId:
+            membershipData.unitId !== undefined
+              ? Number(membershipData.unitId)
+              : membershipData.unit_id !== undefined
+                ? Number(membershipData.unit_id)
+                : undefined,
+          unitType: membershipData.unitType ?? membershipData.unit_type,
+          unitNumber: Number(membershipData.unitNumber ?? membershipData.unit_number),
+          unitLetter: membershipData.unitLetter ?? membershipData.unit_letter ?? "",
+        });
+      } else {
+        setMembership(null);
+      }
+    } catch (error) {
+      console.error("Ошибка проверки привязки:", error);
+      setMembershipError(true);
+    } finally {
+      setMembershipLoading(false);
+    }
+  }
+
+  // Первоначальная загрузка данных.
   useEffect(() => {
     let cancelled = false;
 
-    async function loadBookings() {
-      setLoading(true);
-      setError("");
+    async function loadInitialData() {
+      if (platformReady && initData && platform) {
+        setLoading(true);
+        setError("");
 
-      try {
-        const response = await fetch(
-          `/api/bookings?from=${todayKey}&to=${lastDate}&_=${Date.now()}`,
-          {
-            cache: "no-store",
-            headers: {
-              "Cache-Control": "no-cache",
-              Pragma: "no-cache",
-            },
+        try {
+          await Promise.all([
+            loadMembership(initData),
+            new Promise((resolve) => setTimeout(resolve, 1000)),
+          ]);
+
+          const response = await fetch(
+            `/api/bookings?from=${todayKey}&to=${lastDate}&_=${Date.now()}`,
+            {
+              cache: "no-store",
+              headers: {
+                "Cache-Control": "no-cache",
+                Pragma: "no-cache",
+              },
+            }
+          );
+
+          const result = await response.json();
+
+          if (!response.ok || !result.success) {
+            throw new Error(
+              result.error || "Не удалось загрузить бронирования"
+            );
           }
-        );
 
-        const result = await response.json();
+          if (!cancelled) {
+            setBookings(result.bookings ?? []);
+          }
+        } catch (error) {
+          console.error("Ошибка загрузки данных:", error);
 
-        if (!response.ok || !result.success) {
-          throw new Error(
-            result.error || "Не удалось загрузить бронирования"
-          );
-        }
-
-        if (!cancelled) {
-          setBookings(result.bookings ?? []);
-          setBlocks(result.blocks ?? []);
-        }
-      } catch (error) {
-        console.error("Ошибка загрузки календаря:", error);
-
-        if (!cancelled) {
-          setError(
-            error instanceof Error
-              ? error.message
-              : "Не удалось загрузить занятость."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
+          if (!cancelled) {
+            setError(
+              error instanceof Error
+                ? error.message
+                : "Не удалось загрузить данные."
+            );
+          }
+        } finally {
+          if (!cancelled) {
+            setLoading(false);
+          }
         }
       }
     }
 
-    loadBookings();
+    loadInitialData();
 
     return () => {
       cancelled = true;
     };
-  }, [todayKey, lastDate]);
+  }, [platformReady, initData, platform, todayKey, lastDate]);
 
   // Автоматическое обновление календаря каждые 10 секунд.
   useEffect(() => {
@@ -286,179 +350,33 @@ export default function AdminPage() {
     }
 
     setBookings(result.bookings ?? []);
-    setBlocks(result.blocks ?? []);
     setError("");
   };
 
-  // Получение информации о блокировке конкретной беседки.
-  function getGazeboBlock(gazeboNumber: number, dateKey: string) {
-    return blocks.find((block) => {
-      if (
-        block.booking_date !== dateKey ||
-        block.gazebo_number !== gazeboNumber
-      ) {
-        return false;
-      }
-
-      const start = hourFromTime(block.start_time);
-      const end = hourFromTime(block.end_time);
-
-      return start < 23 && end > 8;
-    });
-  }
-
-  // Открыть подтверждение отмены.
-  function openCancelConfirmation(booking: Booking) {
-    setBookingToCancel(booking);
-    setSelectedGazebo(null);
-    setMessage("");
-  }
-
-  // Мгновенно удаляем отменённую бронь из интерфейса.
-  function removeBookingFromInterface(bookingId: number) {
-    setBookings((previous) =>
-      previous.filter((booking) => booking.id !== bookingId)
-    );
-
-    setBookingToCancel(null);
-  }
-
-  // Выполнение отмены после подтверждения пользователем.
-  async function cancelBooking(booking: Booking) {
-    if (cancellingBookingId !== null) {
+  // Создание блокировки беседки.
+  async function createBlockedGazebo() {
+    if (!initData) {
+      setMessage("Ошибка авторизации.");
       return;
     }
 
-    const currentBooking = bookings.find(
-      (item) => item.id === booking.id
-    );
-
-    if (!currentBooking || currentBooking.status === "cancelled") {
-      setMessage("Эта бронь уже отменена.");
+    if (!newBlockedGazebo.reason.trim()) {
+      setMessage("Укажите причину блокировки.");
       return;
     }
-
-    setCancellingBookingId(booking.id);
-    setMessage("");
 
     try {
-      const response = await fetch("/api/bookings/cancel", {
+      const response = await fetch("/api/blocked", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           initData,
-          bookingId: booking.id,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error || "Не удалось отменить бронирование."
-        );
-      }
-
-      removeBookingFromInterface(booking.id);
-
-      setMessage("Бронирование успешно отменено.");
-
-      await Promise.allSettled([
-        refreshBookings(),
-      ]);
-    } catch (error) {
-      console.error("Ошибка отмены бронирования:", error);
-
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Не удалось отменить бронирование."
-      );
-
-      await Promise.allSettled([
-        refreshBookings(),
-      ]);
-    } finally {
-      setCancellingBookingId(null);
-    }
-  }
-
-  // Блок подтверждения отмены.
-  function renderCancelConfirmation(booking: Booking) {
-    const isCancelling = cancellingBookingId === booking.id;
-
-    return (
-      <div className="mt-3 w-full rounded-xl border-2 border-red-300 bg-red-50 p-4">
-        <p className="text-base font-bold text-red-900">
-          Вы действительно хотите отменить эту бронь?
-        </p>
-
-        <div className="mt-2 rounded-lg bg-white p-3">
-          <p className="font-bold text-slate-900">
-            {formatBookingDate(booking.booking_date)}
-          </p>
-
-          <p className="mt-1 text-sm font-semibold text-slate-800">
-            {booking.start_time.slice(0, 5)}–
-            {booking.end_time.slice(0, 5)}
-          </p>
-
-          <p className="mt-1 text-sm font-semibold text-green-800">
-            Беседка №{booking.gazebo_number}
-          </p>
-        </div>
-
-        <div className="mt-3 flex w-full flex-col gap-2 sm:flex-row">
-          <button
-            type="button"
-            disabled={cancellingBookingId !== null}
-            onClick={() => setBookingToCancel(null)}
-            className="min-h-12 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-800 disabled:opacity-50"
-          >
-            Нет, оставить бронь
-          </button>
-
-          <button
-            type="button"
-            disabled={cancellingBookingId !== null}
-            onClick={() => cancelBooking(booking)}
-            className="min-h-12 w-full rounded-lg bg-red-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-50"
-          >
-            {isCancelling ? "Отменяем..." : "Да, отменить бронь"}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Создание блокировки.
-  async function createBlock() {
-    if (
-      !initData ||
-      !blockingGazebo ||
-      blockStartHour >= blockEndHour
-    ) {
-      setMessage("Выберите корректные данные для блокировки.");
-      return;
-    }
-
-    setBlocking(true);
-    setMessage("");
-
-    try {
-      const response = await fetch("/api/bookings/block", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          initData,
-          date: blockDate,
-          startHour: blockStartHour,
-          endHour: blockEndHour,
-          gazeboNumber: blockingGazebo,
+          gazeboNumber: newBlockedGazebo.gazeboNumber,
+          startDate: newBlockedGazebo.startDate,
+          endDate: newBlockedGazebo.endDate,
+          reason: newBlockedGazebo.reason,
         }),
       });
 
@@ -471,10 +389,15 @@ export default function AdminPage() {
       }
 
       setMessage("Блокировка успешно создана.");
+      setNewBlockedGazebo({
+        gazeboNumber: 1,
+        startDate: todayKey,
+        endDate: todayKey,
+        reason: "",
+      });
 
-      // Обновляем календарь
+      // Обновляем данные
       await refreshBookings();
-      setBlocking(false);
     } catch (error) {
       console.error("Ошибка создания блокировки:", error);
 
@@ -483,25 +406,25 @@ export default function AdminPage() {
           ? error.message
           : "Не удалось создать блокировку."
       );
-
-      await refreshBookings();
-      setBlocking(false);
     }
   }
 
-  // Удаление блокировки.
-  async function deleteBlock(blockId: number) {
-    if (!initData) return;
+  // Удаление блокировки беседки.
+  async function deleteBlockedGazebo(blockedId: number) {
+    if (!initData) {
+      setMessage("Ошибка авторизации.");
+      return;
+    }
 
     try {
-      const response = await fetch("/api/bookings/block", {
+      const response = await fetch("/api/blocked", {
         method: "DELETE",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           initData,
-          blockId,
+          blockedId,
         }),
       });
 
@@ -515,7 +438,7 @@ export default function AdminPage() {
 
       setMessage("Блокировка успешно удалена.");
 
-      // Обновляем календарь
+      // Обновляем данные
       await refreshBookings();
     } catch (error) {
       console.error("Ошибка удаления блокировки:", error);
@@ -525,8 +448,6 @@ export default function AdminPage() {
           ? error.message
           : "Не удалось удалить блокировку."
       );
-
-      await refreshBookings();
     }
   }
 
@@ -538,7 +459,7 @@ export default function AdminPage() {
     <main className="min-h-screen bg-slate-100 px-3 py-6">
       <div className="mx-auto max-w-md overflow-hidden rounded-3xl bg-white shadow-lg">
         <header className="bg-green-800 px-5 py-7 text-center text-white">
-          <div className="text-4xl">🛠</div>
+          <div className="text-4xl">🔧</div>
 
           <h1 className="mt-2 text-2xl font-bold">
             Панель администратора
@@ -560,7 +481,7 @@ export default function AdminPage() {
             </div>
           )}
 
-          {/* Основная часть панели администратора */}
+          {/* Основная часть страницы */}
           {platformReady && (
             <>
               <Link
@@ -591,94 +512,196 @@ export default function AdminPage() {
                 </div>
               )}
 
-              {/* Информация о блокировке */}
-              <section className="mb-5 rounded-2xl border border-green-300 bg-green-50 p-4">
-                <h2 className="text-lg font-bold text-green-950">Блокировка беседок</h2>
-
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="block text-sm font-bold text-slate-900">
-                      Дата блокировки
-                    </label>
-
-                    <input
-                      type="date"
-                      value={blockDate}
-                      onChange={(event) => setBlockDate(event.target.value)}
-                      className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-bold text-slate-900">
-                      Номер беседки
-                    </label>
-
-                    <select
-                      value={blockingGazebo || ""}
-                      onChange={(event) => setBlockingGazebo(Number(event.target.value))}
-                      className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
-                    >
-                      <option value="">Выберите беседку</option>
-                      {Array.from({ length: 16 }, (_, i) => i + 1).map(
-                        (gazeboNumber) => (
-                          <option key={gazeboNumber} value={gazeboNumber}>
-                            №{gazeboNumber}
-                          </option>
-                        )
-                      )}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-bold text-slate-900">
-                      Начало блокировки
-                    </label>
-
-                    <select
-                      value={blockStartHour}
-                      onChange={(event) => setBlockStartHour(Number(event.target.value))}
-                      className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
-                    >
-                      {BOOKING_START_HOURS.map((hour) => (
-                        <option key={hour} value={hour}>
-                          {String(hour).padStart(2, "0")}:00
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-bold text-slate-900">
-                      Конец блокировки
-                    </label>
-
-                    <select
-                      value={blockEndHour}
-                      onChange={(event) => setBlockEndHour(Number(event.target.value))}
-                      className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
-                    >
-                      {BOOKING_START_HOURS.map((hour) => (
-                        <option key={hour} value={hour}>
-                          {String(hour).padStart(2, "0")}:00
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              {/* Информация о привязке */}
+              {membershipLoading && (
+                <div className="mb-5 rounded-xl bg-blue-100 p-4 text-sm font-medium text-blue-900">
+                  Проверяем привязку помещения...
                 </div>
+              )}
 
-                <button
-                  type="button"
-                  onClick={createBlock}
-                  disabled={blocking || !blockingGazebo}
-                  className="mt-4 w-full rounded-xl bg-green-800 py-3 font-bold text-white disabled:opacity-50"
-                >
-                  {blocking ? "Создаем..." : "Создать блокировку"}
-                </button>
+              {!membershipLoading && membershipError && !membership && (
+                <div className="mb-5 rounded-2xl border border-red-300 bg-red-50 p-4">
+                  <h2 className="font-bold text-red-900">
+                    Не удалось проверить привязку
+                  </h2>
 
-                {message && (
-                  <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm font-medium text-blue-900">
-                    {message}
+                  <p className="mt-2 text-sm text-red-900">
+                    Возникла техническая ошибка при проверке. Попробуйте
+                    ещё раз.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => loadMembership()}
+                    className="mt-4 w-full rounded-xl bg-red-700 py-3 font-bold text-white"
+                  >
+                    Проверить снова
+                  </button>
+                </div>
+              )}
+
+              {!membershipLoading && membership?.status !== "active" && (
+                <div className="mb-5 rounded-2xl border border-red-300 bg-red-50 p-4">
+                  <h2 className="font-bold text-red-900">
+                    Доступ ограничен
+                  </h2>
+
+                  <p className="mt-2 text-sm text-red-900">
+                    Для доступа к панели администратора необходимо привязать помещение.
+                  </p>
+                </div>
+              )}
+
+              {membership?.status === "active" && (
+                <div className="mb-5 rounded-2xl border border-green-300 bg-green-50 p-4">
+                  <p className="font-bold text-green-900">
+                    Вы привязаны к {membership.unitType === "flat" ? "квартире" : "апартаментам"} №{membership.unitNumber}{membership.unitLetter || ""}
+                  </p>
+                </div>
+              )}
+
+              {/* Форма создания блокировки */}
+              {membership?.status === "active" && (
+                <section className="mb-5 rounded-2xl border border-green-300 bg-green-50 p-4">
+                  <h2 className="text-lg font-bold text-green-950">Создать блокировку</h2>
+
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-sm font-bold text-slate-900">
+                        Номер беседки
+                      </label>
+
+                      <select
+                        value={newBlockedGazebo.gazeboNumber}
+                        onChange={(event) => setNewBlockedGazebo({
+                          ...newBlockedGazebo,
+                          gazeboNumber: Number(event.target.value)
+                        })}
+                        className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
+                      >
+                        {Array.from({ length: 16 }, (_, i) => i + 1).map(
+                          (gazeboNumber) => (
+                            <option key={gazeboNumber} value={gazeboNumber}>
+                              №{gazeboNumber}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-bold text-slate-900">
+                        Начало блокировки
+                      </label>
+
+                      <input
+                        type="date"
+                        value={newBlockedGazebo.startDate}
+                        onChange={(event) => setNewBlockedGazebo({
+                          ...newBlockedGazebo,
+                          startDate: event.target.value
+                        })}
+                        className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-bold text-slate-900">
+                        Конец блокировки
+                      </label>
+
+                      <input
+                        type="date"
+                        value={newBlockedGazebo.endDate}
+                        onChange={(event) => setNewBlockedGazebo({
+                          ...newBlockedGazebo,
+                          endDate: event.target.value
+                        })}
+                        className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-bold text-slate-900">
+                        Причина блокировки
+                      </label>
+
+                      <input
+                        type="text"
+                        value={newBlockedGazebo.reason}
+                        onChange={(event) => setNewBlockedGazebo({
+                          ...newBlockedGazebo,
+                          reason: event.target.value
+                        })}
+                        className="mt-2 w-full rounded-xl border-2 border-slate-400 bg-white p-3 font-medium text-slate-900"
+                        placeholder="Причина"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={createBlockedGazebo}
+                    className="mt-4 w-full rounded-xl bg-green-800 py-3 font-bold text-white"
+                  >
+                    Создать блокировку
+                  </button>
+
+                  {message && (
+                    <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm font-medium text-blue-900">
+                      {message}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Список существующих блокировок */}
+              <section className="mb-5 rounded-2xl border border-green-300 bg-green-50 p-4">
+                <h2 className="text-lg font-bold text-green-950">Активные блокировки</h2>
+
+                {loading ? (
+                  <p className="mt-3 text-sm text-green-900">
+                    Загружаем блокировки...
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-3">
+                    {bookings
+                      .filter((booking) => booking.status === "cancelled")
+                      .map((booking) => {
+                        const start = hourFromTime(booking.start_time);
+                        const end = hourFromTime(booking.end_time);
+                        
+                        return (
+                          <div
+                            key={booking.id}
+                            className="rounded-xl border border-green-200 bg-white p-3"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="font-bold text-slate-900">
+                                  Блокировка беседки №{booking.gazebo_number}
+                                </p>
+
+                                <p className="mt-1 text-sm text-green-800">
+                                  {booking.booking_date} с {start}:00 до {end}:00
+                                </p>
+                                
+                                <p className="mt-1 text-sm text-green-800">
+                                  Причина: {booking.unit_letter || "Не указана"}
+                                </p>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => deleteBlockedGazebo(booking.id)}
+                                className="rounded-full bg-red-700 px-3 py-1 text-xs font-bold text-white"
+                              >
+                                Удалить
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                   </div>
                 )}
               </section>
@@ -689,24 +712,13 @@ export default function AdminPage() {
 
               <div className="grid grid-cols-7 gap-1">
                 {dates.map((key) => {
-                  const active = selectedDate === key;
                   const date = dateFromKey(key);
 
                   return (
                     <button
                       key={key}
                       type="button"
-                      onClick={() => {
-                        setSelectedDate(key);
-                        setSelectedGazebo(null);
-                        setBookingToCancel(null);
-                        setMessage("");
-                      }}
-                      className={`rounded-xl py-3 text-center ${
-                        active
-                          ? "bg-green-800 text-white"
-                          : "bg-slate-100 text-slate-900"
-                      }`}
+                      className="rounded-xl py-3 text-center bg-slate-100 text-slate-900"
                     >
                       <span className="block text-xs">
                         {days[date.getUTCDay()]}
@@ -720,148 +732,69 @@ export default function AdminPage() {
               </div>
 
               <h2 className="mt-5 mb-3 text-lg font-bold text-slate-900">
-                Выберите беседку
+                Бронирования
               </h2>
 
-              <div className="grid grid-cols-4 gap-2">
-                {Array.from({ length: 16 }, (_, i) => i + 1).map(
-                  (gazeboNumber) => {
-                    const block = getGazeboBlock(gazeboNumber, selectedDate);
-                    const isSelected = selectedGazebo === gazeboNumber;
-                    const disabled = !block;
+              {loading ? (
+                <p className="text-center py-4 text-green-900">
+                  Загружаем бронирования...
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {bookings
+                    .sort((a, b) => a.booking_date.localeCompare(b.booking_date))
+                    .map((booking) => {
+                      const start = hourFromTime(booking.start_time);
+                      const end = hourFromTime(booking.end_time);
+                      
+                      return (
+                        <div
+                          key={booking.id}
+                          className="rounded-xl border border-green-200 bg-white p-3"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900">
+                                {booking.booking_date} с {start}:00 до {end}:00
+                              </p>
 
-                    return (
-                      <button
-                        key={gazeboNumber}
-                        type="button"
-                        onClick={() => {
-                          if (!disabled) {
-                            setSelectedGazebo(gazeboNumber);
-                            setMessage("");
-                          }
-                        }}
-                        className={`rounded-xl py-3 text-center ${
-                          isSelected
-                            ? "bg-green-800 text-white"
-                            : disabled
-                              ? "bg-slate-200 text-slate-400"
-                              : "bg-slate-100 text-slate-900"
-                        }`}
-                        disabled={disabled}
-                      >
-                        <span className="block font-bold">
-                          №{gazeboNumber}
-                        </span>
-                      </button>
-                    );
-                  }
-                )}
-              </div>
-
-              {/* Список бронирований на выбранную дату и беседку */}
-              {selectedGazebo !== null && (
-                <section className="mt-5 rounded-2xl border border-green-300 bg-green-50 p-4">
-                  <h2 className="text-lg font-bold text-green-950">
-                    Бронирования на {formatBookingDate(selectedDate)} в беседке №{selectedGazebo}
-                  </h2>
-
-                  {loading ? (
-                    <p className="mt-3 text-sm text-green-900">
-                      Загружаем бронирования...
-                    </p>
-                  ) : (
-                    <div className="mt-3 space-y-3">
-                      {bookings
-                        .filter((booking) => {
-                          return (
-                            booking.booking_date === selectedDate &&
-                            booking.gazebo_number === selectedGazebo
-                          );
-                        })
-                        .sort((a, b) => a.start_time.localeCompare(b.start_time))
-                        .map((booking) => {
-                          const isAwaitingCancel =
-                            bookingToCancel?.id === booking.id;
-
-                          const isCancelling =
-                            cancellingBookingId === booking.id;
-
-                          return (
-                            <div
-                              key={booking.id}
-                              className="rounded-xl border border-green-200 bg-white p-3"
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <p className="font-bold text-slate-900">
-                                    {booking.start_time.slice(0, 5)}–
-                                    {booking.end_time.slice(0, 5)}
-                                  </p>
-
-                                  <p className="mt-1 text-sm text-green-800">
-                                    {booking.unit_type === "flat"
-                                      ? `Кв. ${booking.unit_number}`
-                                      : `Ап. ${booking.unit_number}${booking.unit_letter || ""}`}
-                                  </p>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  disabled={cancellingBookingId !== null}
-                                  onClick={() => {
-                                    if (isAwaitingCancel) {
-                                      setBookingToCancel(null);
-                                    } else {
-                                      openCancelConfirmation(booking);
-                                    }
-                                  }}
-                                  className="shrink-0 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-800 disabled:opacity-50"
-                                >
-                                  {isCancelling
-                                    ? "Отменяем..."
-                                    : isAwaitingCancel
-                                      ? "Закрыть"
-                                      : "Отменить"}
-                                </button>
-                              </div>
-
-                              {isAwaitingCancel &&
-                                renderCancelConfirmation(booking)}
+                              <p className="mt-1 text-sm text-green-800">
+                                Беседка №{booking.gazebo_number}
+                              </p>
+                              
+                              <p className="mt-1 text-sm text-green-800">
+                                {booking.unit_type === "flat"
+                                  ? `Кв. ${booking.unit_number}`
+                                  : `Ап. ${booking.unit_number}${booking.unit_letter || ""}`}
+                              </p>
                             </div>
-                          );
-                        })}
-                    </div>
-                  )}
 
-                  {/* Информация о блокировке */}
-                  {selectedGazebo !== null && (
-                    <div className="mt-4 rounded-xl bg-amber-50 p-3">
-                      <h3 className="text-sm font-bold text-amber-950">
-                        Состояние беседки:
-                      </h3>
-
-                      {block ? (
-                        <>
-                          <p className="mt-1 text-sm text-amber-950">
-                            Заблокировано с {block.start_time.slice(0, 5)} до {block.end_time.slice(0, 5)}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => deleteBlock(block.id)}
-                            className="mt-2 rounded-lg bg-red-700 px-3 py-1 text-xs font-bold text-white"
-                          >
-                            Удалить блокировку
-                          </button>
-                        </>
-                      ) : (
-                        <p className="mt-1 text-sm text-amber-950">
-                          Беседка свободна
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </section>
+                            <span className={`rounded-full px-3 py-1 text-xs font-bold ${
+                              booking.status === "active"
+                                ? "bg-green-100 text-green-800"
+                                : booking.status === "cancelled"
+                                  ? "bg-red-100 text-red-800"
+                                  : "bg-amber-100 text-amber-800"
+                            }`}>
+                              {booking.status === "active"
+                                ? "Активно"
+                                : booking.status === "cancelled"
+                                  ? "Отменено"
+                                  : "Ожидает"}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
               )}
+
+              <Link
+                href="/profile"
+                className="mt-5 block w-full rounded-xl bg-slate-800 py-3 text-center font-bold text-white"
+              >
+                Профиль
+              </Link>
             </>
           )}
         </div>
