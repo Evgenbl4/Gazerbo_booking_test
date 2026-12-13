@@ -12,12 +12,21 @@
     "main-env": "node scripts/switch-env.js main"
   },
   "dependencies": {
-    "next": "^14.0.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "date-fns": "^2.30.0"
+    "@supabase/supabase-js": "^2.119.2",
+    "@tma.js/init-data-node": "^2.0.8",
+    "@tma.js/sdk": "^3.3.0",
+    "date-fns": "^2.30.0",
+    "next": "^14.2.35",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "wrangler": "^3.0.0"
+    "@types/node": "^20",
+    "@types/react": "^18.3.1",
+    "@types/react-dom": "^18.3.1",
+    "eslint": "^8.57.1",
+    "eslint-config-next": "^14.2.35",
+    "typescript": "^5",
+    "wrangler": "^3.114.17"
   }
 }
