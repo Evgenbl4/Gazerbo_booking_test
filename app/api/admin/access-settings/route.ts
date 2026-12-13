@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { validate, parse } from "@tma.js/init-data-node";
-import { supabaseAdmin } from "../lib/supabase";
+import { supabaseAdmin } from "@/app/lib/supabase";
 
 async function checkAdmin(initData: string) {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
