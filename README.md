@@ -1,36 +1,52 @@
-# Gazebo Booking - Test Environment
+# Установка и запуск проекта gazebo-booking
 
-This is a test environment for the Gazebo Booking application. This repository contains a separate instance of the application that can be used for testing new features without affecting the main application.
+## Предварительные требования
 
-## Features
+- Node.js (версия 18 или выше)
+- npm или yarn
 
-- Isolated test environment
-- Separate Telegram bot integration
-- Independent deployment on Cloudflare
-- Testing of new functionality
+## Шаги установки
 
-## Getting Started
+### 1. Клонирование репозитория
+```bash
+git clone https://github.com/ваш_логин/Gazerbo_booking_test.git
+cd Gazerbo_booking_test
+```
 
-1. Clone this repository
-2. Install dependencies: `npm install`
-3. Run development server: `npm run dev`
+### 2. Установка зависимостей
+```bash
+npm install
+```
 
-## Deployment
+### 3. Настройка переменных окружения
+Создайте файл `.env.local` в корне проекта со следующими переменными:
+```
+# Пример содержимого .env.local
+NEXT_PUBLIC_API_URL=http://localhost:3000/api
+DATABASE_URL=postgresql://user:password@localhost:5432/gazebo_booking
+NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=your_google_maps_api_key
+```
 
-This application is deployed to Cloudflare Pages and can be accessed through the test Telegram bot.
+### 4. Запуск проекта
+```bash
+# Для разработки
+npm run dev
 
-## Environment Variables
+# Для продакшена
+npm run build
+npm run start
+```
 
-Create a `.env.local` file with the following variables:
-- `NEXT_PUBLIC_SUPABASE_URL` - Supabase URL
-- `SUPABASE_SECRET_KEY` - Supabase secret key
-- `TELEGRAM_BOT_TOKEN` - Telegram bot token (test version)
-- `TELEGRAM_GROUP_ID` - Telegram group ID
-- `MAX_BOT_TOKEN` - MAX bot token
+## Структура проекта
 
-## Testing
+- `src/` - основной код приложения
+- `scripts/` - вспомогательные скрипты
+- `public/` - статические файлы
+- `styles/` - файлы стилей
 
-The test environment includes:
-- Test button for bypassing Telegram binding checks
-- Isolated database connections
-- Separate bot integration
+## Команды npm
+
+- `npm run dev` - запуск разработческого сервера
+- `npm run build` - сборка для продакшена
+- `npm run start` - запуск собранного приложения
+- `npm run test` - запуск тестов
