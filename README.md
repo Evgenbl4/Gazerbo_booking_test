@@ -1,52 +1,74 @@
-# Установка и запуск проекта gazebo-booking
+# Gazebo Booking System
 
-## Предварительные требования
+A booking system for gazebos with Telegram and MAX platform integration.
 
-- Node.js (версия 18 или выше)
-- npm или yarn
+## Features
 
-## Шаги установки
+- Platform detection (Telegram/MAX)
+- User authentication via WebApp API
+- Membership management (flat/apartment connection)
+- Calendar-based booking system
+- Admin panel access
+- Booking management (view, cancel)
+- Access code generation and display
+- Responsive mobile UI
 
-### 1. Клонирование репозитория
-```bash
-git clone https://github.com/ваш_логин/Gazerbo_booking_test.git
-cd Gazerbo_booking_test
+## Technologies Used
+
+- Next.js 14 (React framework)
+- TypeScript
+- Tailwind CSS
+- React hooks for state management
+- Telegram WebApp API integration
+- MAX platform API integration
+
+## Project Structure
+
+```
+src/
+├── app/
+│   ├── page.tsx              # Main booking page
+│   ├── profile/
+│   │   └── page.tsx          # User profile page
+│   └── admin/
+│       └── page.tsx          # Admin panel page
+├── components/
+│   ├── BookingCalendar.tsx   # Calendar component
+│   ├── BookingForm.tsx       # Booking form component
+│   └── AccessInfo.tsx        # Access information component
+└── lib/
+    ├── api.ts                # API client functions
+    └── types.ts              # TypeScript types
 ```
 
-### 2. Установка зависимостей
+## Installation
+
+1. Clone the repository
+2. Install dependencies:
 ```bash
 npm install
 ```
-
-### 3. Настройка переменных окружения
-Создайте файл `.env.local` в корне проекта со следующими переменными:
-```
-# Пример содержимого .env.local
-NEXT_PUBLIC_API_URL=http://localhost:3000/api
-DATABASE_URL=postgresql://user:password@localhost:5432/gazebo_booking
-NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=your_google_maps_api_key
-```
-
-### 4. Запуск проекта
+3. Run the development server:
 ```bash
-# Для разработки
 npm run dev
-
-# Для продакшена
-npm run build
-npm run start
 ```
 
-## Структура проекта
+## Deployment
 
-- `src/` - основной код приложения
-- `scripts/` - вспомогательные скрипты
-- `public/` - статические файлы
-- `styles/` - файлы стилей
+The application is designed to be deployed as a Next.js application with support for both Telegram WebApp and MAX platform integrations.
 
-## Команды npm
+## API Endpoints
 
-- `npm run dev` - запуск разработческого сервера
-- `npm run build` - сборка для продакшена
-- `npm run start` - запуск собранного приложения
-- `npm run test` - запуск тестов
+- `/api/bookings` - Get bookings data
+- `/api/bookings/cancel` - Cancel booking
+- `/api/telegram` - Telegram authentication
+- `/api/max/auth` - MAX authentication
+- `/api/max/bookings` - MAX bookings
+- `/api/max/bookings/cancel` - MAX cancel booking
+- `/api/max/access-info` - MAX access information
+- `/api/unit` - Unit connection management
+- `/api/admin/check` - Admin check endpoint
+
+## License
+
+This project is licensed under the MIT License.
